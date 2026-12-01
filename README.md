@@ -154,6 +154,9 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `provider` | AI provider to use (`opencode` or `gemini`) | | `opencode` |
 | `opencode-provider` | AI provider for OpenCode (e.g., `openrouter`, `anthropic`, `openai`) | | `openrouter` |
 | `opencode-model` | Model ID for OpenCode | | `moonshotai/kimi-k2.5` |
+| `fallback-opencode-provider` | Optional provider to use after retryable failures or an explicit missing-model error; empty disables fallback | | |
+| `fallback-opencode-model` | Fallback model ID; required when `fallback-opencode-provider` is set | | |
+| `fallback-opencode-api-key-secret` | Fallback API key secret name; optional for the same provider because its key is reused, required for a different provider | | |
 | `opencode-api-key-secret` | Secret name for the configured opencode-provider API key | | `OPENCODE_API_KEY` |
 | `gemini-model` | Gemini model to use (when provider is `gemini`) | | `gemini-2.5-flash` |
 | `service-account-key-secret` | Secret name for Gemini service account key | | `GEMINI_SERVICE_ACCOUNT_KEY` |
