@@ -765,6 +765,18 @@ reported version before validation starts. This avoids depending on an
 unverified remote installer archive and prevents transient CDN responses from
 being passed to `tar`. Consumers do not need to install OpenCode themselves.
 
+The CLI still reads a live model catalog. The action explicitly registers the
+caller-selected primary and fallback models with `status: active`, preserving
+catalog transport and capability metadata. A catalog deprecation label therefore
+cannot silently disable a model the caller selected. This does not restore a
+retired provider endpoint: the provider must still accept the model request.
+
+An explicit structured `ProviderModelNotFoundError` or `model_not_found` error
+with no HTTP status or only HTTP 404 skips same-model retries and tries the
+configured fallback within the existing shared deadline. Auth, billing, malformed
+requests, and opaque `UnknownError` failures remain blocking. No model is selected
+automatically, and every successful fallback still needs a valid grounded report.
+
 ### Provider CLI exits without a report
 
 **Symptom**: The provider exits non-zero before producing a publishable validation report.

@@ -70,6 +70,17 @@ metadata_retryable() {
   python3 -c 'import json,sys; value=json.loads(sys.argv[1]).get("retryable"); print("true" if value is True else "false" if value is False else "unknown")' "$1"
 }
 
+metadata_model_unavailable() {
+  # Only explicit structured model errors authorize failover. In particular,
+  # UnknownError can hide auth/billing failures and is not enough evidence.
+  python3 -c 'import json,sys; value=json.loads(sys.argv[1]);
+print("true" if ("ProviderModelNotFoundError" in value.get("error_names", []) or
+                 "model_not_found" in value.get("error_codes", [])) and
+                all(code == 404 for code in value.get("status_codes", [])) and
+                all(code == "model_not_found" for code in value.get("error_codes", [])) and
+                "ProviderAuthError" not in value.get("error_names", []) else "false")' "$1"
+}
+
 ensure_validation_deadline() {
   if [ -z "${VALIDATION_DEADLINE_EPOCH:-}" ]; then
     local timeout_minutes="${VALIDATION_TIMEOUT_MINUTES:-15}"
@@ -557,7 +568,8 @@ run_gemini() {
 # Run OpenCode validation with retry logic.
 # Args: $1 prompt file, $2 opencode-provider (optional, defaults to OPENCODE_PROVIDER),
 #       $3 model id (optional, defaults to OPENCODE_MODEL).
-# Returns: 0 success | 1 non-retryable failure | 2 retryable failure with retries exhausted (caller may fallback).
+# Returns: 0 success | 1 terminal failure | 2 retries exhausted | 3 model unavailable.
+# Both 2 and 3 permit the caller's configured fallback within the shared deadline.
 run_opencode() {
   local prompt_file="$1"
   local opencode_provider="${2:-${OPENCODE_PROVIDER:-openrouter}}"
@@ -644,6 +656,11 @@ run_opencode() {
       local failure_metadata
       failure_metadata=$(provider_error_metadata "opencode")
       echo "::notice::Provider failure metadata: $failure_metadata"
+
+      if [ "$(metadata_model_unavailable "$failure_metadata")" = "true" ]; then
+        echo "::warning::Configured OpenCode model is unavailable; skipping retries of the same model."
+        return 3
+      fi
 
       local is_retryable=false
       local retryability
@@ -792,11 +809,11 @@ main() {
   if [ "$provider" = "opencode" ]; then
     run_opencode "$prompt_with_replacements" "${OPENCODE_PROVIDER:-}" "${OPENCODE_MODEL:-}" || rc=$?
 
-    # Fallback: only when primary exhausted retries on retryable errors (rc=2)
-    # AND a fallback opencode-provider is configured. Non-retryable failures (rc=1)
+    # Fallback: exhausted retryable failures (rc=2) or an explicit missing model
+    # (rc=3), and only to the caller-configured model. Terminal failures (rc=1)
     # bypass fallback because switching providers won't fix a malformed prompt/auth.
-    if [ "$rc" -eq 2 ] && [ -n "${FALLBACK_OPENCODE_PROVIDER:-}" ] && [ -n "${FALLBACK_OPENCODE_MODEL:-}" ]; then
-      echo "::warning::Primary opencode/${OPENCODE_PROVIDER:-}/${OPENCODE_MODEL:-} exhausted retries on retryable execution or final-report failures. Falling back to ${FALLBACK_OPENCODE_PROVIDER}/${FALLBACK_OPENCODE_MODEL}."
+    if { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ -n "${FALLBACK_OPENCODE_PROVIDER:-}" ] && [ -n "${FALLBACK_OPENCODE_MODEL:-}" ]; then
+      echo "::warning::Primary OpenCode model exhausted retries or is unavailable. Falling back to ${FALLBACK_OPENCODE_PROVIDER}/${FALLBACK_OPENCODE_MODEL}."
       rc=0
       run_opencode "$prompt_with_replacements" "${FALLBACK_OPENCODE_PROVIDER}" "${FALLBACK_OPENCODE_MODEL}" || rc=$?
     fi
