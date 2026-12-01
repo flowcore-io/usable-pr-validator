@@ -812,8 +812,11 @@ pin, does not enable explicit model registration or missing-model fallback.
 **Symptom**: The provider exits non-zero before producing a publishable validation report.
 
 The action keeps provider stdout and stderr private because they may contain
-prompts, fragment content, tool output, tokens, or raw API responses. It does
-not stream or upload those files. Instead, the job log emits one content-free
+prompts, fragment content, tool output, tokens, or raw API responses. Each
+validation invocation uses a private directory, removed on script exit.
+Nested validation tests that clean the historical shared `/tmp` transcript paths
+cannot erase the running review's captured output.
+It does not stream or upload those files. Instead, the job log emits one content-free
 `Provider failure metadata` JSON object with allowlisted fields only:
 
 - structured error name (or `unrecognized`)

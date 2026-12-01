@@ -14,7 +14,7 @@ PRIVATE = "PRIVATE_MODEL_ERROR_SENTINEL"
 
 
 class ModelAvailabilityTests(unittest.TestCase):
-    def run_validation(self, error, *, fallback=True, fallback_error=None, verdict="PASS"):
+    def run_validation(self, error, *, fallback=True, fallback_error=None, verdict="PASS", legacy_cleanup=False):
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
             for args in (
@@ -28,10 +28,16 @@ class ModelAvailabilityTests(unittest.TestCase):
             calls = temp / "calls"
             output = temp / "outputs"
             report = temp / "report.md"
+            provider_temp = temp / "provider-temp"
+            provider_temp.mkdir()
             fake = temp / "opencode"
             fake.write_text('''#!/usr/bin/env python3
 import json, os, sys
 model = sys.argv[sys.argv.index("-m") + 1]
+if os.environ.get("TEST_LEGACY_CLEANUP") == "true":
+    from pathlib import Path
+    for name in ("validation-full-output.md", "validation-provider-stderr.log"):
+        Path("/tmp", name).unlink(missing_ok=True)
 with open(os.environ["TEST_CALLS"], "a") as stream:
     stream.write(model + "\\n")
 error = json.loads(os.environ["TEST_PRIMARY_ERROR"] if model.endswith("primary") else os.environ["TEST_FALLBACK_ERROR"])
@@ -52,6 +58,7 @@ for event in [
             env.pop("VALIDATION_DEADLINE_EPOCH", None)
             env.update({
                 "PATH": str(temp) + os.pathsep + env["PATH"],
+                "RUNNER_TEMP": str(provider_temp),
                 "ACTION_PATH": str(ROOT), "PROVIDER": "opencode",
                 "OPENCODE_PROVIDER": "openrouter", "OPENCODE_MODEL": "openai/primary",
                 "FALLBACK_OPENCODE_PROVIDER": "openrouter" if fallback else "",
@@ -69,13 +76,21 @@ for event in [
                 "TEST_CALLS": str(calls), "TEST_PRIMARY_ERROR": json.dumps(error),
                 "TEST_FALLBACK_ERROR": json.dumps(fallback_error),
                 "TEST_REPORT": REPORT.replace("PASS", verdict),
+                "TEST_LEGACY_CLEANUP": "true" if legacy_cleanup else "false",
             })
             completed = subprocess.run(
                 ["bash", str(ROOT / "scripts/validate.sh")], cwd=temp, env=env,
                 capture_output=True, text=True, timeout=15,
             )
             self.assertNotIn(PRIVATE, completed.stdout + completed.stderr)
+            self.assertEqual(list(provider_temp.iterdir()), [], "private transcripts were not cleaned")
             return completed, calls.read_text().splitlines() if calls.exists() else [], output.read_text() if output.exists() else ""
+
+    def test_nested_legacy_cleanup_cannot_erase_live_transcript(self):
+        result, calls, outputs = self.run_validation(None, legacy_cleanup=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["openrouter/openai/primary"])
+        self.assertIn("validation_status=passed", outputs)
 
     def test_explicit_missing_model_uses_same_provider_fallback(self):
         for error in (

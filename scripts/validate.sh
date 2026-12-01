@@ -13,6 +13,19 @@ REPORT_VISIBILITY="${REPORT_VISIBILITY-metadata-only}"
 REPORT_READY=false
 REPORT_ERROR_COUNT=""
 
+# Each real invocation owns its private transcript directory. Nested validation
+# tests may remove the historical /tmp paths while the outer CLI is running.
+# Library-mode fixtures keep their existing explicit file contract.
+PROVIDER_OUTPUT_PATH=/tmp/validation-full-output.md
+PROVIDER_STDERR_PATH=/tmp/validation-provider-stderr.log
+if [ "${VALIDATE_SH_LIBRARY_ONLY:-false}" != "true" ]; then
+  PROVIDER_OUTPUT_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/usable-provider.XXXXXX")
+  chmod 700 "$PROVIDER_OUTPUT_DIR"
+  PROVIDER_OUTPUT_PATH="$PROVIDER_OUTPUT_DIR/stdout.jsonl"
+  PROVIDER_STDERR_PATH="$PROVIDER_OUTPUT_DIR/stderr.log"
+  trap 'rm -rf -- "$PROVIDER_OUTPUT_DIR"' EXIT
+fi
+
 publish_safe_error_report() {
   # Callers may describe failures internally, but no supplied prose is public.
   "$SCRIPT_DIR/scripts/publish-validation-report.py" --error \
@@ -61,8 +74,8 @@ provider_error_metadata() {
   local provider="$1"
   "$SCRIPT_DIR/scripts/summarize-provider-error.py" \
     --provider "$provider" \
-    --stdout-file /tmp/validation-full-output.md \
-    --stderr-file /tmp/validation-provider-stderr.log 2>/dev/null || \
+    --stdout-file "$PROVIDER_OUTPUT_PATH" \
+    --stderr-file "$PROVIDER_STDERR_PATH" 2>/dev/null || \
     printf '%s\n' '{"error_codes":[],"error_names":[],"malformed_output_lines":0,"missing_fields":["code","name","retryable","status_code"],"provider":"unknown","retryable":null,"status_codes":[],"stderr_present":false,"stdout_present":false,"structured_error_events":0}'
 }
 
@@ -500,14 +513,14 @@ run_gemini() {
     # the prompt when stdin is not a TTY (cli/src/gemini.tsx). `--prompt` is also
     # deprecated upstream. Keep the provider transcript private: fragment bodies
     # and other grounding content must not be copied into the public job log.
-    : > /tmp/validation-full-output.md
-    : > /tmp/validation-provider-stderr.log
-    chmod 600 /tmp/validation-full-output.md /tmp/validation-provider-stderr.log
+    : > "$PROVIDER_OUTPUT_PATH"
+    : > "$PROVIDER_STDERR_PATH"
+    chmod 600 "$PROVIDER_OUTPUT_PATH" "$PROVIDER_STDERR_PATH"
     # The shared deadline is hard: do not give a TERM-ignoring provider an
     # additional grace period beyond the remaining validation budget.
     timeout --signal=KILL "${remaining_seconds}s" \
       gemini -y -m "$GEMINI_MODEL" --output-format json \
-      < "$prompt_file" > /tmp/validation-full-output.md 2> /tmp/validation-provider-stderr.log
+      < "$prompt_file" > "$PROVIDER_OUTPUT_PATH" 2> "$PROVIDER_STDERR_PATH"
     local exit_code=$?
     
     set -e  # Re-enable exit on error
@@ -539,7 +552,7 @@ run_gemini() {
       elif [ "$retryability" = "true" ]; then
         is_retryable=true
       elif [ "$retryability" = "unknown" ] && grep -q -i -E "(429|503|504|530|timeout|rate[- ]?limit|provider returned error|unmapped|ECONNRESET|EAI_AGAIN|socket hang up|deadline exceeded)" \
-         /tmp/validation-full-output.md /tmp/validation-provider-stderr.log 2>/dev/null; then
+         "$PROVIDER_OUTPUT_PATH" "$PROVIDER_STDERR_PATH" 2>/dev/null; then
         is_retryable=true
       fi
       
@@ -611,14 +624,14 @@ run_opencode() {
     # A fresh invocation is used for every attempt because the non-interactive
     # CLI does not expose a safe continuation contract. The shared deadline
     # bounds primary retries and any later fallback invocation together.
-    : > /tmp/validation-full-output.md
-    : > /tmp/validation-provider-stderr.log
-    chmod 600 /tmp/validation-full-output.md /tmp/validation-provider-stderr.log
+    : > "$PROVIDER_OUTPUT_PATH"
+    : > "$PROVIDER_STDERR_PATH"
+    chmod 600 "$PROVIDER_OUTPUT_PATH" "$PROVIDER_STDERR_PATH"
     # The shared deadline is hard: do not give a TERM-ignoring provider an
     # additional grace period beyond the remaining validation budget.
     timeout --signal=KILL "${remaining_seconds}s" \
       opencode run --format json -m "$full_model" \
-      < "$prompt_file" > /tmp/validation-full-output.md 2> /tmp/validation-provider-stderr.log
+      < "$prompt_file" > "$PROVIDER_OUTPUT_PATH" 2> "$PROVIDER_STDERR_PATH"
     local exit_code=$?
 
     set -e
@@ -632,7 +645,7 @@ run_opencode() {
       local probe_file
       probe_file=$(mktemp /tmp/validation-report.candidate.XXXXXX)
       chmod 600 "$probe_file"
-      if extract_report /tmp/validation-full-output.md opencode "$probe_file"; then
+      if extract_report "$PROVIDER_OUTPUT_PATH" opencode "$probe_file"; then
         rm -f "$probe_file"
         return 0
       fi
@@ -670,7 +683,7 @@ run_opencode() {
       elif [ "$retryability" = "true" ]; then
         is_retryable=true
       elif [ "$retryability" = "unknown" ] && grep -q -i -E "(429|503|504|530|timeout|rate[- ]?limit|provider returned error|unmapped|ECONNRESET|EAI_AGAIN|socket hang up|deadline exceeded)" \
-         /tmp/validation-full-output.md /tmp/validation-provider-stderr.log 2>/dev/null; then
+         "$PROVIDER_OUTPUT_PATH" "$PROVIDER_STDERR_PATH" 2>/dev/null; then
         is_retryable=true
       fi
 
@@ -832,9 +845,9 @@ main() {
   
   # Extract report from output
   echo "::group::Extracting validation report"
-  echo "Full output file: /tmp/validation-full-output.md"
-  if [ -f "/tmp/validation-full-output.md" ]; then
-    echo "✅ Full output file exists ($(wc -l < /tmp/validation-full-output.md) lines)"
+  echo "Provider output captured privately"
+  if [ -f "$PROVIDER_OUTPUT_PATH" ]; then
+    echo "✅ Full output file exists ($(wc -l < "$PROVIDER_OUTPUT_PATH") lines)"
   else
     echo "::error::Full output file does not exist!"
     publish_safe_error_report "The provider did not produce structured output for validation."
@@ -845,7 +858,7 @@ main() {
   local candidate_file
   candidate_file=$(mktemp /tmp/validation-report.candidate.XXXXXX)
   chmod 600 "$candidate_file"
-  if ! extract_report "/tmp/validation-full-output.md" "$provider" "$candidate_file"; then
+  if ! extract_report "$PROVIDER_OUTPUT_PATH" "$provider" "$candidate_file"; then
     rm -f "$candidate_file"
     publish_safe_error_report "The provider completed, but its final assistant response was not a valid validation report."
     echo "::error::Failed to extract validation report"
