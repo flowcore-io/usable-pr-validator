@@ -317,6 +317,29 @@ Instead of maintaining static prompt files, you can now fetch prompts dynamicall
     USABLE_API_TOKEN: ${{ secrets.USABLE_API_TOKEN }}
 ```
 
+### With a fallback model on the same provider
+
+This example pins the unreleased fix from PR #63. Replace `your-workspace-uuid`
+with your workspace UUID. Both models use the same OpenRouter key, so no separate
+fallback secret is needed. Use a reviewed release containing this fix once published.
+
+```yaml
+- uses: flowcore-io/usable-pr-validator@582af182655d136031f61f86c639d02d0a6e21a2
+  with:
+    prompt-file: '.github/prompts/validate.md'
+    workspace-id: 'your-workspace-uuid'
+    opencode-provider: 'openrouter'
+    opencode-model: 'openai/gpt-5-mini'
+    fallback-opencode-provider: 'openrouter'
+    fallback-opencode-model: 'anthropic/claude-haiku-5.5'
+  env:
+    OPENCODE_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    USABLE_API_TOKEN: ${{ secrets.USABLE_API_TOKEN }}
+```
+
+For a different fallback provider, also set `fallback-opencode-api-key-secret`
+to its environment variable name and supply that variable in `env`.
+
 ### Using Gemini Instead
 
 ```yaml
@@ -779,6 +802,10 @@ with no HTTP status or only HTTP 404 skips same-model retries and tries the
 configured fallback within the existing shared deadline. Auth, billing, malformed
 requests, and opaque `UnknownError` failures remain blocking. No model is selected
 automatically, and every successful fallback still needs a valid grounded report.
+
+This behavior is verified with the action's pinned OpenCode 1.18.17 and requires
+the action changes in PR #63. Updating the CLI alone, or retaining an older action
+pin, does not enable explicit model registration or missing-model fallback.
 
 ### Provider CLI exits without a report
 
