@@ -37,9 +37,7 @@ if [ "$PROVIDER" = "opencode" ]; then
   # Include fallback as a second enabled provider when configured so opencode
   # can route to it via `-m <fallback-provider>/<fallback-model>` without re-config.
   FALLBACK_OPENCODE_PROVIDER="${FALLBACK_OPENCODE_PROVIDER:-}"
-  if [ "$FALLBACK_OPENCODE_PROVIDER" = "$OPENCODE_PROVIDER" ]; then
-    FALLBACK_OPENCODE_PROVIDER=""
-  fi
+  FALLBACK_OPENCODE_MODEL="${FALLBACK_OPENCODE_MODEL:-}"
 
   # Restrict any existing config before writing credentials into it.
   touch /tmp/opencode.json
@@ -48,13 +46,21 @@ if [ "$PROVIDER" = "opencode" ]; then
   jq -n \
     --arg provider "$OPENCODE_PROVIDER" \
     --arg fallback "$FALLBACK_OPENCODE_PROVIDER" \
+    --arg primaryModel "$OPENCODE_MODEL" \
+    --arg fallbackModel "$FALLBACK_OPENCODE_MODEL" \
     --arg model "${OPENCODE_PROVIDER}/${OPENCODE_MODEL}" \
     --arg url "$MCP_URL" \
     --arg auth "Bearer ${MCP_TOKEN}" \
     --arg workspace "${WORKSPACE_ID:-}" \
     '{
       "$schema": "https://opencode.ai/config.json",
-      provider: ({($provider): {}} + (if $fallback == "" then {} else {($fallback): {}} end)),
+      # Explicit caller selection takes precedence over catalog deprecation.
+      # Keep catalog capabilities/transport; override only availability status.
+      provider: (reduce [[$provider, $primaryModel], [$fallback, $fallbackModel]][] as $target
+        ({}; if $target[0] != "" then
+          .[$target[0]] //= {} |
+          if $target[1] != "" then .[$target[0]].models[$target[1]] = {status: "active"} else . end
+        else . end)),
       model: $model,
       autoupdate: false,
       tools: {"usable_get-memory-fragment-content": false},

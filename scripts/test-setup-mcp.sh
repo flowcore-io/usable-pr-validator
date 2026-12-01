@@ -25,7 +25,19 @@ run_setup() {
 }
 
 run_setup opencode
-python3 -c 'import json; d=json.load(open("/tmp/opencode.json")); assert d["mcp"]["usable"]["enabled"] is True; assert d["tools"]["usable_get-memory-fragment-content"] is False'
+python3 -c 'import json; d=json.load(open("/tmp/opencode.json")); assert d["mcp"]["usable"]["enabled"] is True; assert d["tools"]["usable_get-memory-fragment-content"] is False; assert d["provider"]["openrouter"]["models"]["test/model"] == {"status":"active"}'
+
+# Both targets survive deprecation, including two models on the same provider.
+for fallback_provider in openrouter anthropic; do
+  (
+    cd "$FIXTURE"
+    USABLE_API_TOKEN=test-token-not-secret PROVIDER=opencode \
+      OPENCODE_PROVIDER=openrouter OPENCODE_MODEL=openai/gpt-5-mini \
+      FALLBACK_OPENCODE_PROVIDER="$fallback_provider" FALLBACK_OPENCODE_MODEL=anthropic/claude-haiku-5.5 \
+      "$ROOT/scripts/setup-mcp.sh" >/dev/null
+  )
+  FALLBACK_PROVIDER="$fallback_provider" python3 -c 'import json,os; d=json.load(open("/tmp/opencode.json")); assert d["provider"]["openrouter"]["models"]["openai/gpt-5-mini"] == {"status":"active"}; assert d["provider"][os.environ["FALLBACK_PROVIDER"]]["models"]["anthropic/claude-haiku-5.5"] == {"status":"active"}'
+done
 
 run_setup gemini
 python3 -c 'import json; d=json.load(open("/tmp/gemini-settings.json")); s=d["mcpServers"]["usable"]; assert "agentic-search-fragments" not in s.get("excludeTools", []); assert s["excludeTools"] == ["get-memory-fragment-content"]; assert s["headers"]["x-workspace-id"] == "f3c9feef-b8e6-4a23-bda0-0d90cd5162d1"'

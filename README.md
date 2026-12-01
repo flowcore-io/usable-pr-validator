@@ -154,6 +154,9 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `provider` | AI provider to use (`opencode` or `gemini`) | | `opencode` |
 | `opencode-provider` | AI provider for OpenCode (e.g., `openrouter`, `anthropic`, `openai`) | | `openrouter` |
 | `opencode-model` | Model ID for OpenCode | | `moonshotai/kimi-k2.5` |
+| `fallback-opencode-provider` | Optional provider to use after retryable failures or an explicit missing-model error; empty disables fallback | | |
+| `fallback-opencode-model` | Fallback model ID; required when `fallback-opencode-provider` is set | | |
+| `fallback-opencode-api-key-secret` | Fallback API key secret name; optional for the same provider because its key is reused, required for a different provider | | |
 | `opencode-api-key-secret` | Secret name for the configured opencode-provider API key | | `OPENCODE_API_KEY` |
 | `gemini-model` | Gemini model to use (when provider is `gemini`) | | `gemini-2.5-flash` |
 | `service-account-key-secret` | Secret name for Gemini service account key | | `GEMINI_SERVICE_ACCOUNT_KEY` |
@@ -313,6 +316,29 @@ Instead of maintaining static prompt files, you can now fetch prompts dynamicall
     OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
     USABLE_API_TOKEN: ${{ secrets.USABLE_API_TOKEN }}
 ```
+
+### With a fallback model on the same provider
+
+This example pins the unreleased fix from PR #63. Replace `your-workspace-uuid`
+with your workspace UUID. Both models use the same OpenRouter key, so no separate
+fallback secret is needed. Use a reviewed release containing this fix once published.
+
+```yaml
+- uses: flowcore-io/usable-pr-validator@582af182655d136031f61f86c639d02d0a6e21a2
+  with:
+    prompt-file: '.github/prompts/validate.md'
+    workspace-id: 'your-workspace-uuid'
+    opencode-provider: 'openrouter'
+    opencode-model: 'openai/gpt-5-mini'
+    fallback-opencode-provider: 'openrouter'
+    fallback-opencode-model: 'anthropic/claude-haiku-5.5'
+  env:
+    OPENCODE_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    USABLE_API_TOKEN: ${{ secrets.USABLE_API_TOKEN }}
+```
+
+For a different fallback provider, also set `fallback-opencode-api-key-secret`
+to its environment variable name and supply that variable in `env`.
 
 ### Using Gemini Instead
 
@@ -765,13 +791,32 @@ reported version before validation starts. This avoids depending on an
 unverified remote installer archive and prevents transient CDN responses from
 being passed to `tar`. Consumers do not need to install OpenCode themselves.
 
+The CLI still reads a live model catalog. The action explicitly registers the
+caller-selected primary and fallback models with `status: active`, preserving
+catalog transport and capability metadata. A catalog deprecation label therefore
+cannot silently disable a model the caller selected. This does not restore a
+retired provider endpoint: the provider must still accept the model request.
+
+An explicit structured `ProviderModelNotFoundError` or `model_not_found` error
+with no HTTP status or only HTTP 404 skips same-model retries and tries the
+configured fallback within the existing shared deadline. Auth, billing, malformed
+requests, and opaque `UnknownError` failures remain blocking. No model is selected
+automatically, and every successful fallback still needs a valid grounded report.
+
+This behavior is verified with the action's pinned OpenCode 1.18.17 and requires
+the action changes in PR #63. Updating the CLI alone, or retaining an older action
+pin, does not enable explicit model registration or missing-model fallback.
+
 ### Provider CLI exits without a report
 
 **Symptom**: The provider exits non-zero before producing a publishable validation report.
 
 The action keeps provider stdout and stderr private because they may contain
-prompts, fragment content, tool output, tokens, or raw API responses. It does
-not stream or upload those files. Instead, the job log emits one content-free
+prompts, fragment content, tool output, tokens, or raw API responses. Each
+validation invocation uses a private directory, removed on script exit.
+Nested validation tests that clean the historical shared `/tmp` transcript paths
+cannot erase the running review's captured output.
+It does not stream or upload those files. Instead, the job log emits one content-free
 `Provider failure metadata` JSON object with allowlisted fields only:
 
 - structured error name (or `unrecognized`)

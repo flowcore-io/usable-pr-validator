@@ -115,7 +115,7 @@ inputs:
     required: false
     default: 'OPENCODE_API_KEY'
   fallback-opencode-provider:
-    description: 'Optional opencode-provider to fall back to when primary exhausts retries on retryable errors (e.g. 429/503/504/timeout). Empty disables fallback.'
+    description: 'Optional opencode-provider to fall back to after retryable failures or an explicit missing-model error. Empty disables fallback.'
     required: false
     default: ''
   fallback-opencode-model:
@@ -445,6 +445,7 @@ runs:
         OPENCODE_PROVIDER: ${{ inputs.opencode-provider }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}
         FALLBACK_OPENCODE_PROVIDER: ${{ inputs.fallback-opencode-provider }}
+        FALLBACK_OPENCODE_MODEL: ${{ inputs.fallback-opencode-model }}
       run: |
         ${{ github.action_path }}/scripts/setup-mcp.sh
 
