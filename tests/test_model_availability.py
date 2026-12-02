@@ -33,6 +33,8 @@ class ModelAvailabilityTests(unittest.TestCase):
             fake = temp / "opencode"
             fake.write_text('''#!/usr/bin/env python3
 import json, os, sys
+with open(os.environ["TEST_PROMPT_CAPTURE"], "w") as stream:
+    stream.write(sys.stdin.read())
 model = sys.argv[sys.argv.index("-m") + 1]
 if os.environ.get("TEST_LEGACY_CLEANUP") == "true":
     from pathlib import Path
@@ -74,6 +76,7 @@ for event in [
                 "VALIDATION_REPORT_PATH": str(report), "GITHUB_OUTPUT": str(output),
                 "MAX_RETRIES": "0", "VALIDATION_TIMEOUT_MINUTES": "1",
                 "TEST_CALLS": str(calls), "TEST_PRIMARY_ERROR": json.dumps(error),
+                "TEST_PROMPT_CAPTURE": str(temp / "captured-prompt"),
                 "TEST_FALLBACK_ERROR": json.dumps(fallback_error),
                 "TEST_REPORT": REPORT.replace("PASS", verdict),
                 "TEST_LEGACY_CLEANUP": "true" if legacy_cleanup else "false",
@@ -84,6 +87,10 @@ for event in [
             )
             self.assertNotIn(PRIVATE, completed.stdout + completed.stderr)
             self.assertEqual(list(provider_temp.iterdir()), [], "private transcripts were not cleaned")
+            if calls.exists():
+                sent = (temp / "captured-prompt").read_text()
+                self.assertIn("Final Verdict Contract (Action-Owned)", sent)
+                self.assertTrue(sent.rstrip().endswith("Return the report in your final assistant answer."))
             return completed, calls.read_text().splitlines() if calls.exists() else [], output.read_text() if output.exists() else ""
 
     def test_nested_legacy_cleanup_cannot_erase_live_transcript(self):
