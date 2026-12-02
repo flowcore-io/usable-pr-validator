@@ -19,6 +19,43 @@ PREAMBLE_RE = re.compile(
 FENCE_RE = re.compile(r"^```(?:markdown|md)?$", re.IGNORECASE)
 
 
+def log_shape_diagnostics(text):
+    """Expose bounded counts and fixed labels, never rejected report content."""
+    limit = 1024 * 1024
+    truncated = len(text) > limit
+    text = text[:limit]
+    outcome_count = text.count(OUTCOME)
+    outcome = text.split(OUTCOME, 1)[1] if outcome_count == 1 else ""
+    next_section = re.search(r"^## ", outcome, re.MULTILINE)
+    if next_section:
+        outcome = outcome[:next_section.start()]
+    count = lambda pattern: min(1000, len(re.findall(pattern, outcome, re.MULTILINE)))
+    status_labels = count(r"^[ \t]*(?:[-*+]\s+|\|\s*)?(?:\*\*)?Status(?:\*\*)?[:\s]")
+    critical_labels = count(r"^[ \t]*(?:[-*+]\s+|\|\s*)?(?:\*\*)?Critical Issues(?:\*\*)?[:\s]")
+    hints = set()
+    patterns = {
+        "colon_inside_bold": r"^[ \t]*[-*+]\s+\*\*(?:Status|Critical Issues):\*\*",
+        "alternate_bullet": r"^[ \t]*[+*]\s+\*\*(?:Status|Critical Issues)",
+        "indented_fields": r"^[ \t]+[-*+]\s+\*\*(?:Status|Critical Issues)",
+        "table_fields": r"^[ \t]*\|\s*(?:\*\*)?(?:Status|Critical Issues)",
+        "placeholder_fields": r"^[^\n]*(?:Status|Critical Issues)[^\n]*\[(?:PASS|FAIL|count)",
+    }
+    for hint, pattern in patterns.items():
+        if re.search(pattern, outcome, re.MULTILINE):
+            hints.add(hint)
+    metadata = {
+        "header_count": min(1000, len(HEADER_RE.findall(text))),
+        "outcome_count": min(1000, outcome_count),
+        "canonical_status_count": min(1000, len(STATUS_RE.findall(outcome))),
+        "canonical_critical_count": min(1000, len(CRITICAL_RE.findall(outcome))),
+        "status_label_count": status_labels,
+        "critical_label_count": critical_labels,
+        "format_hints": sorted(hints),
+        "input_truncated": truncated,
+    }
+    print("Verdict shape diagnostics: " + json.dumps(metadata, sort_keys=True, separators=(",", ":")), file=sys.stderr)
+
+
 def normalize_report(text):
     """Remove only a conservative preamble/fence around one report.
 
@@ -103,6 +140,7 @@ def main(argv=None):
             normalized = normalize_report(text)
         except ValueError as exc:
             print(f"Invalid validation report: {exc}", file=sys.stderr)
+            log_shape_diagnostics(text)
             return 1
         sys.stdout.write(normalized + "\n")
         return 0
@@ -111,6 +149,7 @@ def main(argv=None):
         result = parse_report(text)
     except ValueError as exc:
         print(f"Invalid validation report: {exc}", file=sys.stderr)
+        log_shape_diagnostics(text)
         return 1
     print(json.dumps(result, separators=(",", ":")))
     return 0

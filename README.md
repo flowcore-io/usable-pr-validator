@@ -821,6 +821,9 @@ It does not stream or upload those files. Instead, the job log emits one content
 
 - structured error name (or `unrecognized`)
 - numeric HTTP status code, when present
+- bounded verdict-field counts and fixed formatting hints when a completed report
+  is rejected, so missing, duplicate and noncanonical fields can be distinguished
+  without publishing the rejected text
 - allowlisted machine error code, when present
 - provider-declared retryability
 - generic missing-field names and presence/count flags

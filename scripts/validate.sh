@@ -450,6 +450,24 @@ Do not retry a failed deterministic read with alternate or placeholder arguments
 $(cat "$REQUIRED_GROUNDING_FILE")"
   fi
   
+  # Caller prompts may contain old examples. Restate the machine contract last
+  # without choosing a verdict or changing the assessment/grounding rules.
+  PROMPT_CONTENT="${PROMPT_CONTENT}
+
+---
+
+## Final Verdict Contract (Action-Owned)
+
+Before sending your final report, check its formatting yourself. End the report
+with exactly one section named \`## Validation Outcome\`. Inside it, include
+exactly one \`- **Status**:\` line whose value is either PASS or FAIL, and exactly
+one \`- **Critical Issues**:\` line whose value is an integer from 0 to 1000.
+Place the colon AFTER the closing bold markers. Use hyphen bullets, not a table.
+Choose one actual status and one actual count; never copy placeholders, brackets,
+the PASS/FAIL alternatives, or duplicate fields from a template. Preserve a FAIL
+verdict when review or grounding is incomplete. Do not invent PASS or zero issues
+to satisfy this format. Return the report in your final assistant answer."
+
   # Write to temp file
   touch "$output_file"
   chmod 600 "$output_file"
