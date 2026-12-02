@@ -38,7 +38,7 @@ def log_shape_diagnostics(text):
         "alternate_bullet": r"^[ \t]*[+*]\s+\*\*(?:Status|Critical Issues)",
         "indented_fields": r"^[ \t]+[-*+]\s+\*\*(?:Status|Critical Issues)",
         "table_fields": r"^[ \t]*\|\s*(?:\*\*)?(?:Status|Critical Issues)",
-        "placeholder_fields": r"^[^\n]*(?:Status|Critical Issues)[^\n]*\[(?:PASS|FAIL|count)",
+        "placeholder_fields": r"^[ \t]*(?:[-*+][ \t]+|\|[ \t]*)?(?:\*\*)?(?:Status|Critical Issues)(?:\*\*)?:?[ \t]*(?:\*\*)?[ \t]*\[(?:PASS|FAIL|count)",
     }
     for hint, pattern in patterns.items():
         if re.search(pattern, outcome, re.MULTILINE):

@@ -63,7 +63,7 @@ class VerdictShapeCliTests(unittest.TestCase):
         self.assertEqual(metadata["outcome_count"], 2)
 
     def test_diagnostic_scan_is_bounded(self):
-        result, metadata = self.parse("bad field", tail="x" * (2 * 1024 * 1024))
+        result, metadata = self.parse("bad field", tail="Status " * (300 * 1024))
         self.assertEqual(result.returncode, 1)
         self.assertTrue(metadata["input_truncated"])
         self.assertLess(len(result.stderr), 1000)
