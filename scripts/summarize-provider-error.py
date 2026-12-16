@@ -23,6 +23,37 @@ ALLOWED_ERROR_NAMES = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "structured_user_identity",
+    "structured_duplicate_message",
+    "structured_turn_identity",
+    "structured_part_identity",
+    "structured_final_object",
+    "structured_nonfinal_turn",
+    "structured_tool_unapproved",
+    "structured_path_unapproved",
+    "structured_path_directory_error",
+    "structured_path_directory_completed",
+    "structured_path_file_error",
+    "structured_path_file_completed",
+    "structured_path_missing_error",
+    "structured_path_missing_completed",
+    "structured_event_set",
+    "structured_evidence_invalid",
+    "structured_tool_incomplete",
+    "structured_read_error",
+    "structured_discovery_error",
+    "structured_report_error",
+    "structured_other_error",
+    "structured_competing_prose",
+    "structured_read_or_final_missing",
+    "structured_verdict_fields",
+    "structured_verdict_status_missing",
+    "structured_verdict_status_duplicate",
+    "structured_verdict_critical_missing",
+    "structured_verdict_critical_duplicate",
+    "structured_verdict_fields_extra",
+    "structured_permission_denied",
+    "structured_local_failure",
     "authentication_error",
     "context_length_exceeded",
     "insufficient_quota",
@@ -47,7 +78,8 @@ CATEGORY_PATTERNS = {
     "model_unavailable": r"model_not_found|no endpoints found|model (?:is )?not (?:found|supported)",
     "unsupported_parameter": r"unsupported (?:parameter|value)|does not support (?:temperature|top_p)",
     "unsupported_api": r"UnsupportedApiError|unsupported API for",
-    "invalid_schema": r"invalid (?:JSON )?schema|invalid function name",
+    "invalid_schema": r"invalid (?:JSON )?schema",
+    "invalid_function_name": r"invalid function name",
     "local_transport": r"fetch failed|ECONNREFUSED|ENOTFOUND|ECONNRESET",
     "local_io": r"\bENOENT\b|\bEACCES\b|\bEPERM\b",
     "response_validation": r"(?:AI_)?TypeValidationError|InvalidResponseDataError",
@@ -114,6 +146,8 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
     malformed_lines = 0
     error_events = 0
     categories: set[str] = set()
+    local_phases: set[str] = set()
+    local_kinds: set[str] = set()
 
     for line in stdout_text.splitlines():
         if not line.strip():
@@ -149,6 +183,16 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         code = _direct_code(error, data)
         if code is not None:
             codes.add(code)
+        if code == "structured_local_failure":
+            for field, allowed, values in (
+                ("localPhase", {"input", "checkout", "snapshot", "configuration", "startup", "session",
+                                "catalog", "stream", "submit", "verify", "cleanup"}, local_phases),
+                ("localKind", {"key", "attribute", "type", "value", "json", "recursion", "http",
+                               "transport", "timeout", "io", "subprocess", "other"}, local_kinds),
+            ):
+                value = data.get(field)
+                if value is not None:
+                    values.add(value if isinstance(value, str) and value in allowed else "unknown")
 
     if any(retryable_values):
         retryable: bool | None = True
@@ -168,7 +212,7 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         missing_fields.append("status_code")
 
     safe_provider = provider if provider in {"opencode", "gemini"} else "unknown"
-    return {
+    metadata = {
         "provider": safe_provider,
         "structured_error_events": error_events,
         "malformed_output_lines": malformed_lines,
@@ -181,6 +225,9 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         "stderr_present": bool(stderr_text),
         "failure_categories": sorted(categories),
     }
+    if local_phases or local_kinds:
+        metadata.update(local_failure_phases=sorted(local_phases), local_failure_kinds=sorted(local_kinds))
+    return metadata
 
 
 def main(argv: list[str] | None = None) -> int:

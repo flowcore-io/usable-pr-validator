@@ -76,6 +76,48 @@ def response(fragment=DEFAULT_FRAGMENT, **envelope):
 
 
 class FragmentReadTests(unittest.TestCase):
+    def test_denial_classification_is_bounded_private_and_still_fails(self):
+        for body, reason in [
+            (b'{"error":"Insufficient permissions","private":"BODY_CANARY"}', "permission_denied"),
+            (b'{"error":"BODY_CANARY"}', "unknown_json"),
+            (b'<html>BODY_CANARY</html>', "non_json_or_unreadable"),
+            (b'[' * 2000 + b'0' + b']' * 2000, "deep_json"),
+            (b'x' * 5000, "oversized"),
+        ]:
+            stream = io.BytesIO(body)
+            error = urllib.error.HTTPError("https://usable.dev", 403, "Forbidden", {}, stream)
+            opener = FakeOpener([error])
+            with self.subTest(reason=reason), self.assertRaises(reader.FragmentReadError) as raised:
+                reader.read_fragment(FRAGMENT_ID, "token", WORKSPACE_ID, opener=opener)
+            self.assertEqual(raised.exception.code, "http_403")
+            if reason == "deep_json":
+                # Decoder recursion limits differ across Python versions.
+                self.assertIn(raised.exception.reason, ("unknown_json", "non_json_or_unreadable"))
+            else:
+                self.assertEqual(raised.exception.reason, reason)
+            self.assertNotIn("BODY_CANARY", str(raised.exception))
+            self.assertLessEqual(stream.tell(), 4097)
+            self.assertEqual(len(opener.calls), 1)
+
+        error = urllib.error.HTTPError("https://usable.dev", 403, "Forbidden", {}, io.BytesIO(b'[]'))
+        with mock.patch.object(reader.json, "loads", side_effect=RecursionError), \
+                self.assertRaises(reader.FragmentReadError) as raised:
+            reader.read_fragment(FRAGMENT_ID, "token", WORKSPACE_ID, opener=FakeOpener([error]))
+        self.assertEqual(raised.exception.code, "http_403")
+        self.assertEqual(raised.exception.reason, "non_json_or_unreadable")
+
+    def test_denial_reason_reaches_ledger_without_body_or_verdict_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger"
+            required = Path(tmp) / "required"
+            required.write_text("")
+            with mock.patch.dict(os.environ, {"USABLE_GROUNDING_LEDGER": str(ledger)}), \
+                    mock.patch.object(reader, "read_fragment", side_effect=reader.FragmentReadError("http_403", "permission_denied")), \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(reader.main([FRAGMENT_ID]), 1)
+            self.assertEqual(json.loads(ledger.read_text().splitlines()[-1])["denial_reason"], "permission_denied")
+            self.assertEqual(grounding_ledger.evaluate(required, ledger)["status"], "incomplete")
+
     def test_uuid_only_fixed_https_get_returns_full_content(self):
         opener = FakeOpener([response()])
         result = reader.read_fragment(
@@ -92,6 +134,7 @@ class FragmentReadTests(unittest.TestCase):
         self.assertIsNone(request.data)
         self.assertEqual(timeout, reader.REQUEST_TIMEOUT_SECONDS)
         self.assertEqual(request.headers["Authorization"], "Bearer test-only-token")
+        self.assertEqual(request.headers["X-workspace-id"], WORKSPACE_ID)
 
     def test_invalid_uuid_workspace_or_token_never_sends(self):
         opener = FakeOpener([])

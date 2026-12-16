@@ -73,6 +73,11 @@ if [ "$PROVIDER" = "opencode" ]; then
   # Set restrictive permissions
   chmod 600 /tmp/opencode.json
 
+  if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ]; then
+    echo "OpenCode MCP configured outside the reviewed checkout"
+    exit 0
+  fi
+
   # Copy to repo root so opencode can find it (opencode reads from cwd)
   touch ./opencode.json
   chmod 600 ./opencode.json

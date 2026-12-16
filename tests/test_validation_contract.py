@@ -22,6 +22,47 @@ def load(name, filename):
 
 
 class ValidationContractTests(unittest.TestCase):
+    def test_denial_diagnostics_revalidate_untrusted_stderr_and_ledger_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            required, ledger, stderr = [Path(tmp) / name for name in ("required", "ledger", "stderr")]
+            required.write_text("")
+            identity = "11111111-1111-4111-8111-111111111111"
+            ledger.write_text(json.dumps({"fragment_id": identity, "status": "failed", "error": "http_403",
+                                          "denial_reason": "PRIVATE_CANARY"}) + "\n")
+            safe = {"origin": "returned_fragment", "source": "graph", "workspace_match": True}
+            references = [{"origin": origin, "source": "unknown", "workspace_match": None}
+                          for origin in ("search_text", "required_grounding_text", "prompt_text", "read_text",
+                                         "grounding_text", "diagnostic_limit")]
+            stderr.write_text("PRIVATE_CANARY\nGrounding discovery diagnostics: " + json.dumps([
+                safe, *references, dict(safe, source="PRIVATE_CANARY"), dict(safe, workspace_match=identity),
+                dict(safe, private="PRIVATE_CANARY"), None]) + "\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = self.ledger.main(["--required", str(required), "--ledger", str(ledger),
+                                         "--diagnostics", "--provider-stderr", str(stderr)])
+            data = json.loads(output.getvalue())
+            self.assertEqual(code, 1)
+            self.assertEqual(data["denial_reasons"], ["unknown"])
+            self.assertEqual(data["discovery_matches"], [safe, *references])
+            self.assertNotIn("PRIVATE_CANARY", output.getvalue())
+            self.assertNotIn(identity, output.getvalue())
+
+    def test_grounding_diagnostics_exclude_identifiers_and_error_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            required, ledger = Path(tmp) / "required", Path(tmp) / "ledger"
+            private_id = "11111111-1111-4111-8111-111111111111"
+            required.write_text(private_id + "\n")
+            ledger.write_text(json.dumps({"fragment_id": private_id, "status": "failed", "error": "PRIVATE_CANARY"}) + "\n" +
+                              json.dumps({"fragment_id": "invalid-input", "status": "failed", "error": "invalid_invocation"}) + "\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = self.ledger.main(["--required", str(required), "--ledger", str(ledger), "--diagnostics"])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output.getvalue()), {"status": "incomplete", "missing_count": 1,
+                             "failed_count": 2, "invalid_input": True, "error_codes": ["invalid_invocation", "unknown"]})
+            self.assertNotIn(private_id, output.getvalue())
+            self.assertNotIn("PRIVATE_CANARY", output.getvalue())
+
     @classmethod
     def setUpClass(cls):
         cls.parser = load("report_parser", "parse-validation-report.py")
@@ -648,7 +689,9 @@ export ACTION_PATH={ROOT!s}
 export VALIDATE_SH_LIBRARY_ONLY=true
 export PATH={temp!s}:$PATH
 export MAX_RETRIES=5
-export VALIDATION_DEADLINE_EPOCH=$(( $(date +%s) + 1 ))
+export VALIDATION_DEADLINE_EPOCH=1
+# Keep one full second until the fake provider starts, independent of clock rollover.
+date() {{ if [ -f {counter!s} ]; then echo 2; else echo 0; fi; }}
 source {ROOT / "scripts" / "validate.sh"}
 rc=0
 run_opencode {prompt!s} openrouter openai/example || rc=$?

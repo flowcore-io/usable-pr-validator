@@ -34,6 +34,7 @@ class ProviderCategoryCliTests(unittest.TestCase):
             "model_unavailable": "No endpoints found for model",
             "unsupported_parameter": "unsupported parameter temperature",
             "unsupported_api": "UnsupportedApiError: Unsupported API for model",
+            "invalid_function_name": "invalid function name",
             "invalid_schema": "invalid schema for function",
             "local_transport": "TypeError: fetch failed ECONNREFUSED",
             "local_io": "ENOENT: no such file",

@@ -24,9 +24,24 @@ UUID_PATTERN = re.compile(
 
 
 class FragmentReadError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, reason=None):
         super().__init__(code)
         self.code = code
+        self.reason = reason
+
+
+def denial_reason(response):
+    # Only fixed classifications leave the reader, never the denial body.
+    try:
+        body = response.read(4097)
+        if len(body) > 4096:
+            return "oversized"
+        data = json.loads(body)
+        if isinstance(data, dict) and data.get("error") == "Insufficient permissions":
+            return "permission_denied"
+        return "unknown_json"
+    except (ValueError, OSError, http.client.HTTPException, RecursionError):
+        return "non_json_or_unreadable"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -99,7 +114,8 @@ def read_fragment(
     url = API_ORIGIN + API_PATH_PREFIX + fragment_id
     request = urllib.request.Request(
         url,
-        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        headers={"Authorization": "Bearer " + token, "Accept": "application/json",
+                 "X-Workspace-Id": workspace_id},
         method="GET",
     )
     opener = opener or urllib.request.build_opener(NoRedirect())
@@ -115,7 +131,7 @@ def read_fragment(
             if 300 <= exc.code < 400:
                 raise FragmentReadError("redirect_refused") from exc
             if exc.code not in TRANSIENT_HTTP_STATUSES or attempt >= max_retries:
-                raise FragmentReadError(f"http_{exc.code}") from exc
+                raise FragmentReadError(f"http_{exc.code}", denial_reason(exc) if exc.code == 403 else None) from exc
         except http.client.HTTPException as exc:
             if attempt >= max_retries:
                 raise FragmentReadError("protocol_error") from exc
@@ -127,7 +143,7 @@ def read_fragment(
     raise FragmentReadError("retry_exhausted")
 
 
-def append_ledger(path, fragment_id, status, error=None, attempt_id=None):
+def append_ledger(path, fragment_id, status, error=None, attempt_id=None, reason=None):
     if not path:
         return
     safe_fragment_id = fragment_id.lower() if isinstance(fragment_id, str) and UUID_PATTERN.fullmatch(fragment_id) else "invalid-input"
@@ -136,6 +152,8 @@ def append_ledger(path, fragment_id, status, error=None, attempt_id=None):
         record["attempt_id"] = attempt_id
     if error:
         record["error"] = error
+    if reason:
+        record["denial_reason"] = reason
     encoded = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
@@ -177,7 +195,8 @@ def main(argv=None):
         )
     except (ValueError, FragmentReadError) as exc:
         code = exc.code if isinstance(exc, FragmentReadError) else "validation_error"
-        append_ledger(ledger, fragment_id, "failed", code, attempt_id=attempt_id)
+        append_ledger(ledger, fragment_id, "failed", code, attempt_id=attempt_id,
+                      reason=exc.reason if isinstance(exc, FragmentReadError) else None)
         print(f"Usable fragment read failed ({code})", file=sys.stderr)
         return 1
     except OSError:

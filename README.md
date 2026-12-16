@@ -152,6 +152,7 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `required-fragment-ids` | Comma- or whitespace-separated fragment UUIDs to retrieve and verify before validation. Empty keeps legacy discovery behavior but reports grounding as `not-required`, not `complete`. | | |
 | `merge-custom-prompt` | Merge fetched Usable prompt with custom `prompt-file` (only when both are provided) | | `true` |
 | `provider` | AI provider to use (`opencode` or `gemini`) | | `opencode` |
+| `opencode-structured-report` | Verify a dedicated OpenCode report tool and changed-file reads in an isolated session | | `false` |
 | `opencode-provider` | AI provider for OpenCode (e.g., `openrouter`, `anthropic`, `openai`) | | `openrouter` |
 | `opencode-model` | Model ID for OpenCode | | `moonshotai/kimi-k2.5` |
 | `fallback-opencode-provider` | Optional provider to use after retryable failures or an explicit missing-model error; empty disables fallback | | |
@@ -174,6 +175,26 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `allow-web-fetch` | Allow AI to use web_fetch tool for external resources (security consideration) | | `false` |
 
 > **Note**: You must set the `USABLE_API_TOKEN` secret and either `OPENCODE_API_KEY` (default provider) or `GEMINI_SERVICE_ACCOUNT_KEY` (gemini provider). Usable MCP integration is required for this action.
+
+### Verified OpenCode reports (opt-in)
+
+Set `opencode-structured-report: 'true'` with `provider: opencode`, `allow-web-fetch: 'false'` and full event commit SHAs for `base-ref` and `head-ref`. Check out the exact head with full history and keep tracked files clean. Leave the option off for deletion-only changes, reviews requiring shell or external access, and workflows using branch names.
+
+Each attempt starts a password-protected loopback session with fresh state under the existing shared deadline. The action verifies HEAD, its tree and both remote refs. It supplies that identity to the model and limits tools to reading eligible tracked files, Usable search, the ledger-backed `grounding_fragment` UUID reader and `StructuredOutput`. At least one completed read of nonempty lines in a changed file must precede the single final report. This proves tool use. Reviewers must still inspect all relevant code and report insufficient evidence. Symlinks, untracked paths, environment files and filenames outside the safe path alphabet cannot satisfy inspection.
+
+Separate narration is never part of the report. A competing verdict, incomplete session, tool error or inconsistent final call fails closed. The exact Markdown field goes through the existing parser, grounding ledger, publication controls and failure gates. A FAIL with no critical findings remains FAIL. No models or fallback settings change. Disable this input to restore the CLI transport.
+
+Report-field failures use fixed diagnostic codes for a missing or duplicate Status/Critical Issues field, or extra Verdict/Outcome fields. This classification exports no report text and preserves the same rejection and retry rules.
+
+A primary context overflow already eligible for retry skips further primary attempts when a distinct fallback is configured, within the shared deadline. Without one, existing retries apply. Failed grounding, terminal provider errors and local verification failures still stop validation.
+
+When an additional fragment read receives HTTP 403, logs include only fixed denial categories and bounded structured-search provenance classifications, with workspace-match booleans. These describe returned metadata, not proof of the fragment's actual workspace or CI permissions. UUIDs, denial bodies, queries and fragment content remain private. Unrecognized result shapes never count as structured fragment results; every denied read still blocks validation.
+
+The diagnostic fallback distinguishes UUID presence in search text or prefetched grounding text from a structured result ID. These text labels do not establish fragment identity, workspace membership or permission to read it. Scans are bounded; an unmatched ID may be outside the scanned text.
+
+For an offline adapter check, run `python3 tests/structured_loopback.py` with OpenCode 1.18.17 on PATH. The probe uses a temporary Git fixture, synthetic catalog and loopback provider responses. It does not certify hosted provider compatibility.
+
+For a bounded live check on an authorized same-repository PR, include `<!-- verify-structured-openrouter -->` in the PR body before opening or synchronizing it. Remove the marker after the check to avoid repeat calls. The two **Structured compatibility** jobs run the validation driver separately for Haiku 4.5 and GPT-5 mini on an isolated synthetic Git change. They require successful execution, one verified changed-file read, both scoped search function names in the private report, and PASS with zero critical issues. Each job has a three-minute validation budget and disables action retries and fallback. The configured workspace exposes tool schemas only. Any permission request stops the review. No report is posted or uploaded. The fixture tests transport compatibility. It does not assess the PR or verify access to fragment content. The three legacy integration jobs use the default CLI settings and tolerate action failures.
 
 ### 🧠 System Prompts (Automatic)
 
@@ -827,6 +848,32 @@ It does not stream or upload those files. Instead, the job log emits one content
 - allowlisted machine error code, when present
 - provider-declared retryability
 - generic missing-field names and presence/count flags
+
+Structured reviews also emit fixed `structured_*` error codes for incomplete tools,
+competing verdict prose, missing read/final evidence, invalid verdict fields,
+permission requests, other evidence failures, or local failures. These codes
+contain no rejected content and do not change retry or acceptance policy.
+Unexpected local failures also expose allowlisted phase and exception-category
+labels, never exception messages, field names, paths or response bodies. They remain
+terminal; the labels identify the last operation attempted, not a proven root cause.
+Denied-read provenance also compares UUIDs privately with the review prompt,
+completed file reads and completed additional fragment output. These text labels
+prove only string presence. Each input is capped at 1,048,576 characters and their
+shared scan budget at 4,194,304; `diagnostic_limit` flags skipped oversized inputs. No identifiers,
+content or access is exposed or granted, and failed grounding reads still block.
+
+A failed read of an approved file must be followed by a successful, nonempty read
+of that same file before the final report can be accepted. Correcting an invalid
+line offset does not invalidate the whole review; unresolved reads, unapproved
+paths, pending tools, permission requests and grounding failures still block it.
+A denied attempt at a directory or nonexistent candidate path inside the snapshot
+supplies no evidence and does not invalidate later approved reads. Unapproved files,
+successful unapproved reads and paths outside the snapshot remain rejected.
+Transcript failures distinguish identity, message ordering, final-object shape,
+tool approval and path approval. Incomplete grounding logs only missing/failed
+counts, an invalid-input flag and allowlisted reader error codes, never UUIDs or content.
+The deterministic reader sends the configured `X-Workspace-Id` header, matching MCP
+discovery, and still verifies the response fragment and workspace identities.
 
 Messages, response bodies, response headers, URLs, tool output, and transcript
 text are never included. Use the safe metadata to distinguish authentication,

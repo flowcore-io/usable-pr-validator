@@ -1,0 +1,463 @@
+"""One isolated OpenCode session. Only the verified report leaves this process."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+FORMAT = {"type": "json_schema", "retryCount": 0, "schema": {
+    "type": "object", "required": ["report"], "additionalProperties": False,
+    "properties": {"report": {"type": "string"}},
+}}
+COMPETING = re.compile(r"PR Validation Report|Validation Outcome|Critical Issues|\b(?:PASS|FAIL)\b", re.I)
+
+
+VERDICT_FIELD = re.compile(r"(?im)^[ \t>#|*+_-]*(?:(?:overall|final|review|validation)[ \t]+)?"
+                           r"(status|critical issues|verdict|outcome)[*_ \t]*[:|]")
+DISCOVERY = {"usable_search-memory-fragments", "usable_agentic-search-fragments", "grounding_fragment"}
+UUID_TEXT = re.compile(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+class IncompleteReport(ValueError):
+    """Only a missing terminal response permits another whole-review attempt."""
+
+
+class EvidenceFailure(ValueError):
+    pass
+
+
+def require(condition, code="structured_evidence_invalid"):
+    if not condition:
+        raise EvidenceFailure(code)
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-pager", *args], text=True).rstrip("\n")
+
+
+def checkout():
+    head, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+    base = os.environ["BASE_BRANCH"]
+    require(re.fullmatch("[a-f0-9]{40}", base) and head == os.environ["HEAD_BRANCH"])
+    require(git("rev-parse", "origin/" + base, "origin/" + head).splitlines() == [base, head])
+    require(not git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD"))
+    # OpenCode matches read permissions against worktree-relative glob patterns.
+    # OpenCode 1.18.17 treats brackets literally; keep wildcard * and ? excluded.
+    files = set()
+    for entry in git("ls-tree", "-rz", "HEAD").split("\0"):
+        if entry.startswith("100"):
+            name = entry.split("\t", 1)[1]
+            path = Path(name)
+            if (re.fullmatch(r"[\w./@() +\[\]\-]+", name) and path.resolve() == path.absolute()
+                    and path.is_file() and not path.name.startswith(".env")):
+                files.add(name)
+    changed = git("diff", "--no-renames", "--name-only", "-z", base + "..." + head).split("\0")
+    eligible = files.intersection(changed)
+    require(eligible)
+    return head, tree, files, eligible
+
+
+def checked(messages, session, provider, model, files, eligible, root=None):
+    root = (root or Path.cwd()).resolve()
+    user, *turns = messages
+    require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns, "structured_user_identity")
+    require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
+    inspected = False
+    failed_reads = set()
+    for turn in turns:
+        info, parts = turn["info"], turn["parts"]
+        require(info["sessionID"] == session and info["parentID"] == user["info"]["id"]
+                and info["role"] == "assistant" and not info.get("error")
+                and info["providerID"] == provider and info["modelID"] == model
+                and info["time"]["completed"] and info["finish"] in ("stop", "tool-calls"), "structured_turn_identity")
+        calls = []
+        for part in parts:
+            require(part["messageID"] == info["id"] and part["sessionID"] == session, "structured_part_identity")
+            if part["type"] == "tool":
+                if (part["state"]["status"] != "completed" and
+                        not (part["tool"] == "read" and part["state"]["status"] == "error")):
+                    kind = ("read" if part["tool"] == "read" else "discovery" if part["tool"] in DISCOVERY
+                            else "report" if part["tool"] == "StructuredOutput" else "other")
+                    code = "structured_" + kind + "_error" if part["state"]["status"] == "error" else "structured_tool_incomplete"
+                    raise EvidenceFailure(code)
+                calls.append(part)
+            if part["type"] == "text":
+                require(not COMPETING.search(part["text"]), "structured_competing_prose")
+        if turn is turns[-1]:
+            require(not failed_reads, "structured_read_error")
+            if "structured" not in info and not calls:
+                raise IncompleteReport()
+            obj = info["structured"]
+            require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str), "structured_final_object")
+            require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
+                    and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
+            fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
+            for field, label in (("status", "status"), ("critical issues", "critical")):
+                count = fields.count(field)
+                require(count > 0, "structured_verdict_" + label + "_missing")
+                require(count == 1, "structured_verdict_" + label + "_duplicate")
+            require(len(fields) == 2, "structured_verdict_fields_extra")
+            return obj["report"]
+        require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
+        for call in calls:
+            require(call["tool"] in DISCOVERY or call["tool"] == "read", "structured_tool_unapproved")
+            if call["tool"] == "read":
+                state = call["state"]
+                path = (root / state["input"]["filePath"]).resolve().relative_to(root)
+                # Denied navigation attempts supply no evidence or snapshot content.
+                if (state["status"] == "error" and str(path) not in files
+                        and (not (root / path).exists() or (root / path).is_dir()) and not state.get("output")):
+                    continue
+                if str(path) not in files:
+                    kind = "directory" if (root / path).is_dir() else "file" if (root / path).exists() else "missing"
+                    raise EvidenceFailure("structured_path_" + kind + "_" + state["status"])
+                if state["status"] == "error":
+                    failed_reads.add(path)
+                elif re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
+                    failed_reads.discard(path)
+                    if str(path) in eligible:
+                        inspected = True
+
+
+class ProviderFailure(Exception):
+    pass
+
+
+def discovery_diagnostics(parts, prompt=""):
+    """Distinguish structured result IDs from mere presence in bounded private text."""
+    path = os.environ.get("USABLE_GROUNDING_LEDGER")
+    if not path:
+        return
+    try:
+        with open(path, "rb") as handle:
+            ledger = handle.read(1024 * 1024 + 1)
+        if len(ledger) > 1024 * 1024:
+            return
+        records = [json.loads(line) for line in ledger.splitlines()]
+        failed = {r["fragment_id"].lower() for r in records if r.get("status") == "failed"}
+        matches, found = set(), set()
+        search_ids = set()
+        budget = 20000
+        decode_budget = 4 * 1024 * 1024
+        context_budget = 4 * 1024 * 1024
+        limited = False
+
+        def context_text(value, origin):
+            nonlocal context_budget, limited
+            if not isinstance(value, str):
+                return
+            if len(value) > min(1024 * 1024, context_budget):
+                limited = True
+                return
+            context_budget -= len(value)
+            references = {value.lower() for value in UUID_TEXT.findall(value)}
+            if (failed - found) & references:
+                matches.add((origin, "unknown", None))
+                found.update(failed & references)
+
+        def decode(value):
+            nonlocal decode_budget, limited
+            if not isinstance(value, str):
+                return None
+            if len(value) > min(1024 * 1024, decode_budget):
+                limited = True
+                return None
+            decode_budget -= len(value)
+            search_ids.update(match.lower() for match in UUID_TEXT.findall(value))
+            try:
+                return json.loads(value)
+            except (ValueError, RecursionError):
+                return None
+
+        def results(payload):
+            if isinstance(payload, dict):
+                for key in ("fragments", "primed"):
+                    if isinstance(payload.get(key), list):
+                        walk(payload[key], (key,))
+
+        def walk(node, location=(), source="unknown"):
+            nonlocal budget
+            budget -= 1
+            if budget < 0 or len(location) > 12:
+                return
+            if isinstance(node, list):
+                for value in node[:1000]:
+                    walk(value, location + ("item",), source)
+            elif isinstance(node, dict):
+                provenance = node.get("provenance")
+                if isinstance(provenance, dict):
+                    candidate = provenance.get("source")
+                    source = candidate if candidate in ("vector", "graph", "hybrid") else "unknown"
+                for key, value in node.items():
+                    budget -= 1
+                    if budget < 0:
+                        return
+                    if isinstance(value, str) and value.lower() in failed:
+                        origin = None
+                        if (key in ("workspaceId", "fragmentTypeId", "collectionId")
+                                or key == "id" and location[-1:] in (("fragmentType",), ("workspace",), ("collection",))):
+                            origin = "metadata_id"
+                        elif key in ("id", "fragmentId", "fromFragmentId", "toFragmentId"):
+                            origin = "returned_fragment" if key in ("id", "fragmentId") and location in (("fragments", "item"), ("primed", "item")) else "nested_reference"
+                        if origin:
+                            workspace = node.get("workspaceId")
+                            match = workspace.lower() == os.environ.get("WORKSPACE_ID", "").lower() if isinstance(workspace, str) else None
+                            matches.add((origin, source, match))
+                            found.add(value.lower())
+                    if isinstance(value, (dict, list)):
+                        walk(value, location + (key,), source)
+
+        for message_parts in parts.values():
+            for part in message_parts.values():
+                if part.get("tool") not in DISCOVERY - {"grounding_fragment"}:
+                    continue
+                output = part.get("state", {}).get("output")
+                payload = decode(output)
+                if not isinstance(payload, dict):
+                    continue
+                results(payload)
+                results(payload.get("structuredContent"))
+                for item in payload.get("content", [])[:20]:
+                    if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                        results(decode(item["text"]))
+        if (failed - found) & search_ids:
+            matches.add(("search_text", "unknown", None))
+            found.update(failed & search_ids)
+        grounding_path = os.environ.get("USABLE_REQUIRED_GROUNDING_FILE")
+        if grounding_path and failed - found:
+            try:
+                with open(grounding_path, "rb") as handle:
+                    grounding = handle.read(1024 * 1024 + 1)
+            except OSError:
+                grounding = b""
+            if len(grounding) <= 1024 * 1024:
+                references = {value.lower() for value in UUID_TEXT.findall(grounding.decode("utf-8", errors="replace"))}
+                if (failed - found) & references:
+                    matches.add(("required_grounding_text", "unknown", None))
+                    found.update(failed & references)
+            else:
+                limited = True
+        configured = os.environ.get("WORKSPACE_ID", "").lower()
+        if configured in failed - found:
+            matches.add(("metadata_id", "unknown", True))
+            found.add(configured)
+        context_text(prompt, "prompt_text")
+        for message_parts in parts.values():
+            for part in message_parts.values():
+                state = part.get("state", {})
+                if state.get("status") == "completed":
+                    origin = {"read": "read_text", "grounding_fragment": "grounding_text"}.get(part.get("tool"))
+                    if origin:
+                        context_text(state.get("output"), origin)
+        if failed - found:
+            matches.add(("unmatched", "unknown", None))
+        if limited:
+            matches.add(("diagnostic_limit", "unknown", None))
+        if failed:
+            safe = [{"origin": a, "source": b, "workspace_match": c}
+                    for a, b, c in sorted(matches, key=str)]
+            print("Grounding discovery diagnostics: " + json.dumps(safe), file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        # Diagnostics must not replace or relax the original validation failure.
+        pass
+
+
+def collect(stream, session, prompt=""):
+    # OpenCode 1.18.17's bulk history endpoint cannot decode a json_schema
+    # user message. Use the same per-session event subscription as its CLI.
+    messages = {}
+    parts = {}
+    try:
+        return collect_events(stream, session, messages, parts)
+    finally:
+        discovery_diagnostics(parts, prompt)
+
+
+def collect_events(stream, session, messages, parts):
+    for line in stream:
+        if not line.startswith(b"data: "):
+            continue
+        event = json.loads(line[6:])
+        kind, props = event["type"], event.get("properties", {})
+        if props.get("sessionID") != session:
+            continue
+        # A non-interactive review must never authorize a permission request.
+        if kind == "permission.asked":
+            raise EvidenceFailure("structured_permission_denied")
+        if kind == "session.error":
+            raise ProviderFailure(props["error"])
+        if kind == "message.updated":
+            info = props["info"]
+            if info.get("error"):
+                raise ProviderFailure(info["error"])
+            messages[info["id"]] = info
+        elif kind == "message.part.updated":
+            part = props["part"]
+            parts.setdefault(part["messageID"], {})[part["id"]] = part
+        elif kind == "session.idle":
+            require(set(parts) == set(messages), "structured_event_set")
+            return [{"info": info, "parts": list(parts[key].values())} for key, info in messages.items()]
+    raise IncompleteReport("interrupted session")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def run(config, provider, model, prompt, scratch, diagnostic=None):
+    diagnostic = {} if diagnostic is None else diagnostic
+    diagnostic["phase"] = "checkout"
+    head, tree, files, eligible = checkout()
+    # OpenCode normalizes separators in permissions; never expose worktree aliases.
+    review = scratch / "repository"
+    diagnostic["phase"] = "snapshot"
+    review.mkdir()
+    subprocess.run(["git", "init", "-q", str(review)], check=True)
+    for name in sorted(files):
+        target = review / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "show", head + ":" + name]))
+    # The compatibility job needs the real tool schemas but no workspace data.
+    # OpenCode advertises "ask" tools and blocks before invoking them.
+    diagnostic["phase"] = "configuration"
+    catalog_only = os.environ.get("OPENCODE_CATALOG_ONLY") == "true"
+    config.pop("tools", None)
+    config.update(model=provider + "/" + model, small_model=provider + "/" + model,
+                  enabled_providers=[provider], share="disabled", snapshot=False, lsp=False,
+                  permission={"*": "deny", "read": {"*": "deny", **dict.fromkeys(sorted(files), "allow")},
+                              **dict.fromkeys(sorted(DISCOVERY), "ask" if catalog_only else "allow"), "StructuredOutput": "allow"})
+    config["mcp"]["grounding"] = {"type": "local", "command": [
+        sys.executable, "-I", str(Path(__file__).with_name("fragment-tool.py"))]}
+    # The reviewed checkout cannot inject configuration or inherit runner credentials.
+    keys = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY",
+            "MCP_SECRET_NAME", "WORKSPACE_ID", "USABLE_GROUNDING_LEDGER",
+            os.environ.get("MCP_SECRET_NAME", "USABLE_API_TOKEN"), provider.upper() + "_API_KEY")
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    if catalog_only:
+        # Remote discovery uses the existing scoped MCP configuration. The
+        # separate UUID reader has no need for its own credential in this mode.
+        env.pop(env.get("MCP_SECRET_NAME", "USABLE_API_TOKEN"), None)
+    for key in ("DATA_HOME", "CACHE_HOME", "CONFIG_HOME", "STATE_HOME"):
+        env["XDG_" + key] = str(scratch / key)
+    for flag in ("PROJECT_CONFIG", "DEFAULT_PLUGINS", "EXTERNAL_SKILLS", "CLAUDE_CODE",
+                 "AUTOCOMPACT", "SHARE", "AUTOUPDATE", "MODELS_FETCH", "MDNS", "FILEWATCHER"):
+        env["OPENCODE_DISABLE_" + flag] = "true"
+    cfg = scratch / "opencode.json"
+    cfg.write_text(json.dumps(config))
+    env["OPENCODE_CONFIG"] = str(cfg)
+    env["OPENCODE_SERVER_USERNAME"] = "opencode"
+    env["OPENCODE_SERVER_PASSWORD"] = secrets.token_urlsafe(40)
+    auth = base64.b64encode(("opencode:" + env["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    diagnostic["phase"] = "startup"
+    server = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", "0"],
+                              cwd=review, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        url = re.search(r"http://127\.0\.0\.1:\d+\s*$", server.stdout.readline()).group().strip()
+
+        def request(path, body=None):
+            data = json.dumps(body).encode() if body is not None else None
+            return opener.open(urllib.request.Request(url + path, data=data, headers={
+                "Authorization": "Basic " + auth, "Content-Type": "application/json"}))
+
+        diagnostic["phase"] = "session"
+        with request("/session", {}) as response:
+            session = json.load(response)["id"]
+        require(re.fullmatch("ses_[a-zA-Z0-9]+", session))
+        discovery = ("Only inspect the catalog. Never invoke search or grounding tools."
+                     if catalog_only else
+                     "Use Usable search for discovery and grounding_fragment for additional UUID reads "
+                     "instead of invoking a shell.")
+        prompt += f"""
+
+Action-owned transport: the action ran git rev-parse HEAD 'HEAD^{{tree}}' and verified
+HEAD {head}, tree {tree}, and both comparison refs before this request.
+Your working directory is a snapshot of approved tracked files from that commit.
+Use this identity in place of a shell command. Inspect relevant changed files and
+surrounding code with read before reporting. {discovery}
+Submit the entire final Markdown answer in StructuredOutput.report, starting
+with # PR Validation Report. Do not repeat a verdict outside that field.
+Put Status and Critical Issues only in ## Validation Outcome, using exactly one
+hyphen-bulleted bold field for each. Do not add separate Verdict/Outcome fields
+or a Grounding Status section; the action supplies grounding status."""
+        body = {"model": {"providerID": provider, "modelID": model}, "format": FORMAT,
+                "parts": [{"type": "text", "text": prompt}]}
+        if catalog_only:
+            diagnostic["phase"] = "catalog"
+            with request("/mcp") as response:
+                statuses = json.load(response)
+                require(all(statuses[name]["status"] == "connected" for name in ("usable", "grounding")))
+        diagnostic["phase"] = "stream"
+        with request("/event") as stream:
+            diagnostic["phase"] = "submit"
+            with request("/session/" + session + "/prompt_async", body) as response:
+                require(response.status == 204)
+            diagnostic["phase"] = "stream"
+            messages = collect(stream, session, prompt)
+        diagnostic["phase"] = "verify"
+        report = checked(messages, session, provider, model, files, eligible, review)
+        if catalog_only:
+            # Require independent evidence of both names in the provider's
+            # response. Neither the prompt nor the synthetic file lists them.
+            require(all(name in report for name in DISCOVERY if name.startswith("usable_")))
+            require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
+                        for part in message["parts"] if part["type"] == "tool"))
+        return report
+    finally:
+        try:
+            server.terminate()
+            try:
+                server.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+            server.stdout.close()
+        except Exception:
+            diagnostic["phase"] = "cleanup"
+            raise
+
+
+def main():
+    diagnostic = {"phase": "input"}
+    try:
+        with tempfile.TemporaryDirectory(dir=sys.argv[3]) as directory:
+            report = run(json.loads(Path("/tmp/opencode.json").read_text()), sys.argv[1], sys.argv[2],
+                         sys.stdin.read(), Path(directory), diagnostic)
+        sys.stdout.write(report)
+        return 0
+    except ProviderFailure as exc:
+        # Only the private transcript receives the error. The existing bounded
+        # error summarizer controls the metadata visible in job logs.
+        error = exc.args[0]
+        if (error.get("name") == "StructuredOutputError" and
+                not any(key in error.get("data", {}) for key in ("isRetryable", "statusCode", "code"))):
+            error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
+    except IncompleteReport:
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
+    except EvidenceFailure as exc:
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": exc.args[0]}}
+    except Exception as exc:
+        # Checkout, permissions, integrity and local configuration errors
+        # cannot be repaired by switching to the fallback model.
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": "structured_local_failure"}}
+        error["data"]["localPhase"] = diagnostic["phase"]
+        error["data"]["localKind"] = {
+            "KeyError": "key", "AttributeError": "attribute", "TypeError": "type",
+            "ValueError": "value", "JSONDecodeError": "json", "RecursionError": "recursion",
+            "HTTPError": "http", "URLError": "transport", "IncompleteRead": "transport",
+            "ConnectionResetError": "transport", "TimeoutError": "timeout", "OSError": "io",
+            "PermissionError": "io", "FileNotFoundError": "io", "CalledProcessError": "subprocess",
+        }.get(type(exc).__name__, "other")
+    print(json.dumps({"type": "error", "error": error}))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
