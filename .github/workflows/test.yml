@@ -244,6 +244,38 @@ jobs:
           
           echo "✅ Cleanup steps verified"
 
+  structured-compatibility:
+    name: Structured compatibility (${{ matrix.model }})
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'release-please--') &&
+      contains(github.event.pull_request.body, '<!-- verify-structured-openrouter -->')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [anthropic/claude-haiku-4.5, openai/gpt-5-mini]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: Install pinned client before exposing credentials
+        run: npm install --global --no-audit --no-fund opencode-ai@1.18.17
+      - name: Verify a synthetic review without publishing its report
+        env:
+          OPENCODE_MODEL: ${{ matrix.model }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          USABLE_API_TOKEN: ${{ secrets.USABLE_API_TOKEN }}
+        run: bash tests/structured-live.sh
+
   integration-test:
     name: Integration Test
     runs-on: ubuntu-latest

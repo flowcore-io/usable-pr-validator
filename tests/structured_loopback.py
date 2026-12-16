@@ -38,9 +38,13 @@ class Fixture(BaseHTTPRequestHandler):
             seen.append((body["model"], tools, body.get("tool_choice")))
             read = not any(m["role"] == "tool" for m in body["messages"])
             name = "read" if read else "StructuredOutput"
-            args = {"filePath": str(Path.cwd() / self.server.target)} if read else {"report": REPORT}
+            args = {"filePath": str(Path.cwd() / self.server.target)} if read else {"report": self.server.report}
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
+            if read and self.server.target.startswith("usable_"):
+                name, args = self.server.target, {"query": "test"}
+            if self.server.catalog_only:
+                assert "Use Usable search for discovery" not in json.dumps(body["messages"])
             if not read:
                 replies.append(json.dumps([m["content"] for m in body["messages"] if m["role"] == "tool"]))
             message["tool_calls"] = [{"index": 0, "id": "call_" + name, "type": "function",
@@ -77,7 +81,10 @@ def mcp():
         request = json.loads(line)
         if "id" not in request:
             continue
-        if request["method"] == "initialize":
+        if request["method"] == "tools/call":
+            Path(sys.argv[2]).write_text("unexpected tool invocation")
+            value = {"content": [{"type": "text", "text": "synthetic"}]}
+        elif request["method"] == "initialize":
             value = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
                      "serverInfo": {"name": "synthetic", "version": "1"}}
         else:
@@ -105,16 +112,19 @@ def probe(server):
         os.environ[key] = sha
         git("update-ref", "refs/remotes/origin/" + sha, sha)
     endpoint = "http://127.0.0.1:%s/api/v1" % server.server_port
+    server.report = REPORT
+    server.catalog_only = False
     server.reject = False
     server.target = "sample.txt"
     Path("opencode.json").write_text("invalid project config must be ignored")
     Path("untracked.txt").write_text("DENIED_READ_CANARY")
     os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
+    mcp_calls = Path.cwd() / "mcp-calls"
     for model in MODELS:
         replies.clear()
         seen.clear()
         config = {"mcp": {"usable": {"type": "local", "command": [
-            sys.executable, "-I", str(ROOT / "tests/structured_loopback.py"), "mcp"]}}, "autoupdate": False, "provider": {"openrouter": {
+            sys.executable, "-I", str(ROOT / "tests/structured_loopback.py"), "mcp", str(mcp_calls)]}}, "autoupdate": False, "provider": {"openrouter": {
             "options": {"baseURL": endpoint, "apiKey": "fixture"},
             "models": {name: {"status": "active"} for name in MODELS}}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +153,39 @@ def probe(server):
             print("Rejected unsupported evidence:", server.target)
         else:
             raise AssertionError("Uninspected report accepted")
+    # Catalog-only sessions must expose both schemas but never run discovery.
+    os.environ["OPENCODE_CATALOG_ONLY"] = "true"
+    server.target = "sample.txt"
+    catalog = "usable_search-memory-fragments usable_agentic-search-fragments"
+    server.report = REPORT.replace("## Validation Outcome", catalog + "\n## Validation Outcome")
+    server.catalog_only = True
+    for model in MODELS:
+        seen.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect sample.txt.", Path(tmp))
+        assert result == server.report and len(seen) == 2
+        for selected, tools, choice in seen:
+            assert selected == model and choice == "required"
+            assert set(tools) == {"read", "grounding_fragment", "StructuredOutput", *catalog.split()}
+            for name in catalog.split():
+                assert tools[name]["required"] == ["query"]
+                assert tools[name]["properties"]["query"]["type"] == "string"
+        assert not mcp_calls.exists()
+    server.report = REPORT
+    Path("ledger").unlink()
+    for server.target in ("sample.txt", "fragment", *catalog.split()):
+        replies.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", MODELS[1], "Inspect sample.txt.", Path(tmp))
+        except ValueError:
+            assert not Path("ledger").exists() and not mcp_calls.exists()
+            assert bool(replies) == (server.target == "sample.txt")
+        else:
+            raise AssertionError("Missing catalog attestation or forbidden call accepted")
+    print("Catalog-only mode verified names and blocked both search and fragment reads")
+    del os.environ["OPENCODE_CATALOG_ONLY"]
+    server.catalog_only = False
     server.reject = True
     summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
     try:
@@ -160,7 +203,7 @@ def probe(server):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["mcp"]:
+    if sys.argv[1:2] == ["mcp"]:
         mcp()
         sys.exit(0)
     seen, replies = [], []

@@ -186,6 +186,8 @@ Separate narration is never part of the report. A competing verdict, incomplete 
 
 For an offline adapter check, run `python3 tests/structured_loopback.py` with OpenCode 1.18.17 on PATH. The probe uses a temporary Git fixture, synthetic catalog and loopback provider responses. It does not certify hosted provider compatibility.
 
+For a bounded live check on an authorized same-repository PR, include `<!-- verify-structured-openrouter -->` in the PR body before opening or synchronizing it. Remove the marker after the check to avoid repeat calls. The two **Structured compatibility** jobs run the validation driver separately for Haiku 4.5 and GPT-5 mini on an isolated synthetic Git change. They require successful execution, one verified changed-file read, both scoped search function names in the private report, and PASS with zero critical issues. Each job has a three-minute validation budget and disables action retries and fallback. The configured workspace exposes tool schemas only. Any permission request stops the review. No report is posted or uploaded. The fixture tests transport compatibility. It does not assess the PR or verify access to fragment content. The three legacy integration jobs use the default CLI settings and tolerate action failures.
+
 ### 🧠 System Prompts (Automatic)
 
 The action **automatically** includes system prompts to ensure high-quality validations. The final prompt is assembled in this order:

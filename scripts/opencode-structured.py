@@ -114,6 +114,9 @@ def collect(stream, session):
         kind, props = event["type"], event.get("properties", {})
         if props.get("sessionID") != session:
             continue
+        # A non-interactive review must never authorize a permission request.
+        if kind == "permission.asked":
+            raise ValueError("permission denied")
         if kind == "session.error":
             raise ProviderFailure(props["error"])
         if kind == "message.updated":
@@ -137,11 +140,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def run(config, provider, model, prompt, scratch):
     head, tree, files, eligible = checkout()
+    # The compatibility job needs the real tool schemas but no workspace data.
+    # OpenCode advertises "ask" tools and blocks before invoking them.
+    catalog_only = os.environ.get("OPENCODE_CATALOG_ONLY") == "true"
     config.pop("tools", None)
     config.update(model=provider + "/" + model, small_model=provider + "/" + model,
                   enabled_providers=[provider], share="disabled", snapshot=False, lsp=False,
                   permission={"*": "deny", "read": {"*": "deny", **dict.fromkeys(sorted(files), "allow")},
-                              **dict.fromkeys(sorted(DISCOVERY), "allow"), "StructuredOutput": "allow"})
+                              **dict.fromkeys(sorted(DISCOVERY), "ask" if catalog_only else "allow"), "StructuredOutput": "allow"})
     config["mcp"]["grounding"] = {"type": "local", "command": [
         sys.executable, "-I", str(Path(__file__).with_name("fragment-tool.py"))]}
     # The reviewed checkout cannot inject configuration or inherit runner credentials.
@@ -149,6 +155,10 @@ def run(config, provider, model, prompt, scratch):
             "MCP_SECRET_NAME", "WORKSPACE_ID", "USABLE_GROUNDING_LEDGER",
             os.environ.get("MCP_SECRET_NAME", "USABLE_API_TOKEN"), provider.upper() + "_API_KEY")
     env = {key: os.environ[key] for key in keys if key in os.environ}
+    if catalog_only:
+        # Remote discovery uses the existing scoped MCP configuration. The
+        # separate UUID reader has no need for its own credential in this mode.
+        env.pop(env.get("MCP_SECRET_NAME", "USABLE_API_TOKEN"), None)
     for key in ("DATA_HOME", "CACHE_HOME", "CONFIG_HOME", "STATE_HOME"):
         env["XDG_" + key] = str(scratch / key)
     for flag in ("PROJECT_CONFIG", "DEFAULT_PLUGINS", "EXTERNAL_SKILLS", "CLAUDE_CODE",
@@ -174,22 +184,36 @@ def run(config, provider, model, prompt, scratch):
         with request("/session", {}) as response:
             session = json.load(response)["id"]
         require(re.fullmatch("ses_[a-zA-Z0-9]+", session))
+        discovery = ("Only inspect the catalog. Never invoke search or grounding tools."
+                     if catalog_only else
+                     "Use Usable search for discovery and grounding_fragment for additional UUID reads "
+                     "instead of invoking a shell.")
         prompt += f"""
 
 Action-owned transport: the action ran git rev-parse HEAD 'HEAD^{{tree}}' and verified
 HEAD {head}, tree {tree}, and both comparison refs before this request.
 Use this identity in place of a shell command. Inspect relevant changed files and
-surrounding code with read before reporting. Use Usable search for discovery and
-grounding_fragment for additional UUID reads instead of invoking a shell.
+surrounding code with read before reporting. {discovery}
 Submit the entire final Markdown answer in StructuredOutput.report, starting
 with # PR Validation Report. Do not repeat a verdict outside that field."""
         body = {"model": {"providerID": provider, "modelID": model}, "format": FORMAT,
                 "parts": [{"type": "text", "text": prompt}]}
+        if catalog_only:
+            with request("/mcp") as response:
+                statuses = json.load(response)
+                require(all(statuses[name]["status"] == "connected" for name in ("usable", "grounding")))
         with request("/event") as stream:
             with request("/session/" + session + "/prompt_async", body) as response:
                 require(response.status == 204)
             messages = collect(stream, session)
-        return checked(messages, session, provider, model, files, eligible)
+        report = checked(messages, session, provider, model, files, eligible)
+        if catalog_only:
+            # Require independent evidence of both names in the provider's
+            # response. Neither the prompt nor the synthetic file lists them.
+            require(all(name in report for name in DISCOVERY if name.startswith("usable_")))
+            require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
+                        for part in message["parts"] if part["type"] == "tool"))
+        return report
     finally:
         server.terminate()
         try:
