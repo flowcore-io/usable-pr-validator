@@ -43,13 +43,13 @@ def checkout():
     require(git("rev-parse", "origin/" + base, "origin/" + head).splitlines() == [base, head])
     require(not git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD"))
     # OpenCode matches read permissions against worktree-relative glob patterns.
-    # Never translate a symlink, glob metacharacter or untracked file into a grant.
+    # OpenCode 1.18.17 treats brackets literally; keep wildcard * and ? excluded.
     files = set()
     for entry in git("ls-tree", "-rz", "HEAD").split("\0"):
         if entry.startswith("100"):
             name = entry.split("\t", 1)[1]
             path = Path(name)
-            if (re.fullmatch(r"[\w./@() +\-]+", name) and path.resolve() == path.absolute()
+            if (re.fullmatch(r"[\w./@() +\[\]\-]+", name) and path.resolve() == path.absolute()
                     and path.is_file() and not path.name.startswith(".env")):
                 files.add(name)
     changed = git("diff", "--no-renames", "--name-only", "-z", base + "..." + head).split("\0")

@@ -146,6 +146,13 @@ class StructuredTests(unittest.TestCase):
                 Path(".env").write_text(CANARY)
                 Path("link").symlink_to("sample.txt")
                 Path("star*").write_text(CANARY)
+                Path("question?").write_text(CANARY)
+                routes = {"apps/web/src/app/services/[serviceId]/page.tsx",
+                          "apps/web/src/app/api/services/[serviceId]/costs/route.ts"}
+                for name in routes:
+                    path = Path(name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("fixture")
                 git("add", "-f", ".")
                 git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "head")
                 for name, rev in (("BASE_BRANCH", "HEAD^"), ("HEAD_BRANCH", "HEAD")):
@@ -153,7 +160,8 @@ class StructuredTests(unittest.TestCase):
                     os.environ[name] = sha
                     git("update-ref", "refs/remotes/origin/" + sha, sha)
                 Path("untracked").write_text(CANARY)
-                self.assertEqual(DRIVER["checkout"]()[2:], ({"sample.txt"}, {"sample.txt"}))
+                allowed = {"sample.txt"} | routes
+                self.assertEqual(DRIVER["checkout"]()[2:], (allowed, allowed))
                 with patch.dict(os.environ, HEAD_BRANCH="wrong"), self.assertRaises(ValueError):
                     DRIVER["checkout"]()
                 Path("sample.txt").write_text("dirty")

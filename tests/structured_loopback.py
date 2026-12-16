@@ -104,8 +104,10 @@ def probe(server):
     git("init", "-q")
     git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--allow-empty", "-qm", "base")
-    Path("sample.txt").write_text("SYNTHETIC_READ_CANARY\n")
-    git("add", "sample.txt")
+    target = "apps/web/src/app/services/[serviceId]/page.tsx"
+    Path(target).parent.mkdir(parents=True)
+    Path(target).write_text("SYNTHETIC_READ_CANARY\n")
+    git("add", "--", target)
     git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "head")
     for key, rev in (("BASE_BRANCH", "HEAD^"), ("HEAD_BRANCH", "HEAD")):
         sha = git("rev-parse", rev)
@@ -115,9 +117,12 @@ def probe(server):
     server.report = REPORT
     server.catalog_only = False
     server.reject = False
-    server.target = "sample.txt"
+    server.target = target
     Path("opencode.json").write_text("invalid project config must be ignored")
     Path("untracked.txt").write_text("DENIED_READ_CANARY")
+    lookalike = target.replace("[serviceId]", "s")
+    Path(lookalike).parent.mkdir(parents=True)
+    Path(lookalike).write_text("DENIED_READ_CANARY")
     os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
     mcp_calls = Path.cwd() / "mcp-calls"
     for model in MODELS:
@@ -128,7 +133,7 @@ def probe(server):
             "options": {"baseURL": endpoint, "apiKey": "fixture"},
             "models": {name: {"status": "active"} for name in MODELS}}}}
         with tempfile.TemporaryDirectory() as tmp:
-            result = driver["run"](config, "openrouter", model, "Inspect sample.txt.", Path(tmp))
+            result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
         assert result == REPORT and parse(result)["status"] == "failed"
         assert len(seen) == 2
         assert len(replies) == 1 and "SYNTHETIC_READ_CANARY" in replies[0]
@@ -141,7 +146,7 @@ def probe(server):
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
         print(model, "verified read, schema and FAIL/0")
-    for server.target in ("untracked.txt", "fragment"):
+    for server.target in ("untracked.txt", lookalike, "fragment"):
         replies.clear()
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -155,14 +160,14 @@ def probe(server):
             raise AssertionError("Uninspected report accepted")
     # Catalog-only sessions must expose both schemas but never run discovery.
     os.environ["OPENCODE_CATALOG_ONLY"] = "true"
-    server.target = "sample.txt"
+    server.target = target
     catalog = "usable_search-memory-fragments usable_agentic-search-fragments"
     server.report = REPORT.replace("## Validation Outcome", catalog + "\n## Validation Outcome")
     server.catalog_only = True
     for model in MODELS:
         seen.clear()
         with tempfile.TemporaryDirectory() as tmp:
-            result = driver["run"](config, "openrouter", model, "Inspect sample.txt.", Path(tmp))
+            result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
         assert result == server.report and len(seen) == 2
         for selected, tools, choice in seen:
             assert selected == model and choice == "required"
@@ -173,14 +178,14 @@ def probe(server):
         assert not mcp_calls.exists()
     server.report = REPORT
     Path("ledger").unlink()
-    for server.target in ("sample.txt", "fragment", *catalog.split()):
+    for server.target in (target, "fragment", *catalog.split()):
         replies.clear()
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                driver["run"](config, "openrouter", MODELS[1], "Inspect sample.txt.", Path(tmp))
+                driver["run"](config, "openrouter", MODELS[1], "Inspect " + target, Path(tmp))
         except ValueError:
             assert not Path("ledger").exists() and not mcp_calls.exists()
-            assert bool(replies) == (server.target == "sample.txt")
+            assert bool(replies) == (server.target == target)
         else:
             raise AssertionError("Missing catalog attestation or forbidden call accepted")
     print("Catalog-only mode verified names and blocked both search and fragment reads")
@@ -190,7 +195,7 @@ def probe(server):
     summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            driver["run"](config, "openrouter", MODELS[1], "Inspect sample.txt.", Path(tmp))
+            driver["run"](config, "openrouter", MODELS[1], "Inspect " + target, Path(tmp))
     except driver["ProviderFailure"] as failure:
         event = {"type": "error", "error": failure.args[0]}
         metadata = summarize("opencode", json.dumps(event), "")
