@@ -92,6 +92,7 @@ class FragmentReadTests(unittest.TestCase):
         self.assertIsNone(request.data)
         self.assertEqual(timeout, reader.REQUEST_TIMEOUT_SECONDS)
         self.assertEqual(request.headers["Authorization"], "Bearer test-only-token")
+        self.assertEqual(request.headers["X-workspace-id"], WORKSPACE_ID)
 
     def test_invalid_uuid_workspace_or_token_never_sends(self):
         opener = FakeOpener([])

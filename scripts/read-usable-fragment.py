@@ -99,7 +99,8 @@ def read_fragment(
     url = API_ORIGIN + API_PATH_PREFIX + fragment_id
     request = urllib.request.Request(
         url,
-        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        headers={"Authorization": "Bearer " + token, "Accept": "application/json",
+                 "X-Workspace-Id": workspace_id},
         method="GET",
     )
     opener = opener or urllib.request.build_opener(NoRedirect())

@@ -856,6 +856,8 @@ successful unapproved reads and paths outside the snapshot remain rejected.
 Transcript failures distinguish identity, message ordering, final-object shape,
 tool approval and path approval. Incomplete grounding logs only missing/failed
 counts, an invalid-input flag and allowlisted reader error codes, never UUIDs or content.
+The deterministic reader sends the configured `X-Workspace-Id` header, matching MCP
+discovery, and still verifies the response fragment and workspace identities.
 
 Messages, response bodies, response headers, URLs, tool output, and transcript
 text are never included. Use the safe metadata to distinguish authentication,
