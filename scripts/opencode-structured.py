@@ -321,7 +321,10 @@ Your working directory is a snapshot of approved tracked files from that commit.
 Use this identity in place of a shell command. Inspect relevant changed files and
 surrounding code with read before reporting. {discovery}
 Submit the entire final Markdown answer in StructuredOutput.report, starting
-with # PR Validation Report. Do not repeat a verdict outside that field."""
+with # PR Validation Report. Do not repeat a verdict outside that field.
+Put Status and Critical Issues only in ## Validation Outcome, using exactly one
+hyphen-bulleted bold field for each. Do not add separate Verdict/Outcome fields
+or a Grounding Status section; the action supplies grounding status."""
         body = {"model": {"providerID": provider, "modelID": model}, "format": FORMAT,
                 "parts": [{"type": "text", "text": prompt}]}
         if catalog_only:
