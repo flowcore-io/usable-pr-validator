@@ -78,7 +78,11 @@ def checked(messages, session, provider, model, files, eligible, root=None):
         for part in parts:
             require(part["messageID"] == info["id"] and part["sessionID"] == session)
             if part["type"] == "tool":
-                require(part["state"]["status"] == "completed", "structured_tool_incomplete")
+                if part["state"]["status"] != "completed":
+                    kind = ("read" if part["tool"] == "read" else "discovery" if part["tool"] in DISCOVERY
+                            else "report" if part["tool"] == "StructuredOutput" else "other")
+                    code = "structured_" + kind + "_error" if part["state"]["status"] == "error" else "structured_tool_incomplete"
+                    raise EvidenceFailure(code)
                 calls.append(part)
             if part["type"] == "text":
                 require(not COMPETING.search(part["text"]), "structured_competing_prose")

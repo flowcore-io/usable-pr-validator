@@ -25,6 +25,10 @@ ALLOWED_ERROR_NAMES = {
 ALLOWED_ERROR_CODES = {
     "structured_evidence_invalid",
     "structured_tool_incomplete",
+    "structured_read_error",
+    "structured_discovery_error",
+    "structured_report_error",
+    "structured_other_error",
     "structured_competing_prose",
     "structured_read_or_final_missing",
     "structured_verdict_fields",
