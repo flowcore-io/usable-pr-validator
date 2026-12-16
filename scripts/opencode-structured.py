@@ -58,7 +58,8 @@ def checkout():
     return head, tree, files, eligible
 
 
-def checked(messages, session, provider, model, files, eligible):
+def checked(messages, session, provider, model, files, eligible, root=None):
+    root = (root or Path.cwd()).resolve()
     user, *turns = messages
     require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns)
     require(len({message["info"]["id"] for message in messages}) == len(messages))
@@ -92,7 +93,7 @@ def checked(messages, session, provider, model, files, eligible):
             require(call["tool"] in DISCOVERY or call["tool"] == "read")
             if call["tool"] == "read":
                 state = call["state"]
-                path = Path(state["input"]["filePath"]).resolve().relative_to(Path.cwd())
+                path = (root / state["input"]["filePath"]).resolve().relative_to(root)
                 require(str(path) in files)
                 if str(path) in eligible and re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
                     inspected = True
@@ -140,6 +141,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def run(config, provider, model, prompt, scratch):
     head, tree, files, eligible = checkout()
+    # OpenCode normalizes separators in permissions; never expose worktree aliases.
+    review = scratch / "repository"
+    review.mkdir()
+    subprocess.run(["git", "init", "-q", str(review)], check=True)
+    for name in sorted(files):
+        target = review / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "show", head + ":" + name]))
     # The compatibility job needs the real tool schemas but no workspace data.
     # OpenCode advertises "ask" tools and blocks before invoking them.
     catalog_only = os.environ.get("OPENCODE_CATALOG_ONLY") == "true"
@@ -172,7 +181,7 @@ def run(config, provider, model, prompt, scratch):
     auth = base64.b64encode(("opencode:" + env["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     server = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", "0"],
-                              env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                              cwd=review, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         url = re.search(r"http://127\.0\.0\.1:\d+\s*$", server.stdout.readline()).group().strip()
 
@@ -192,6 +201,7 @@ def run(config, provider, model, prompt, scratch):
 
 Action-owned transport: the action ran git rev-parse HEAD 'HEAD^{{tree}}' and verified
 HEAD {head}, tree {tree}, and both comparison refs before this request.
+Your working directory is a snapshot of approved tracked files from that commit.
 Use this identity in place of a shell command. Inspect relevant changed files and
 surrounding code with read before reporting. {discovery}
 Submit the entire final Markdown answer in StructuredOutput.report, starting
@@ -206,7 +216,7 @@ with # PR Validation Report. Do not repeat a verdict outside that field."""
             with request("/session/" + session + "/prompt_async", body) as response:
                 require(response.status == 204)
             messages = collect(stream, session)
-        report = checked(messages, session, provider, model, files, eligible)
+        report = checked(messages, session, provider, model, files, eligible, review)
         if catalog_only:
             # Require independent evidence of both names in the provider's
             # response. Neither the prompt nor the synthetic file lists them.

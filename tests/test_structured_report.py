@@ -162,6 +162,25 @@ class StructuredTests(unittest.TestCase):
                 Path("untracked").write_text(CANARY)
                 allowed = {"sample.txt"} | routes
                 self.assertEqual(DRIVER["checkout"]()[2:], (allowed, allowed))
+                alias = "apps\\web\\src\\app\\services\\[serviceId]\\page.tsx"
+                Path(alias).write_text(CANARY)
+                scratch = Path(tmp) / "private"
+                scratch.mkdir()
+                popen = subprocess.Popen
+                def launch(args, **kwargs):
+                    if args[0] == "git":
+                        return popen(args, **kwargs)
+                    raise OSError("stop before server")
+                with patch.object(subprocess, "Popen", side_effect=launch) as server:
+                    with self.assertRaisesRegex(OSError, "stop before server"):
+                        DRIVER["run"]({"mcp": {}}, "p", "m", "fixture", scratch)
+                snapshot = scratch / "repository"
+                self.assertEqual(server.call_args.kwargs["cwd"], snapshot)
+                copied = {str(path.relative_to(snapshot)) for path in snapshot.rglob("*")
+                          if path.is_file() and ".git" not in path.relative_to(snapshot).parts}
+                self.assertEqual(copied, allowed)
+                for name in allowed:
+                    self.assertEqual((snapshot / name).read_bytes(), b"fixture")
                 with patch.dict(os.environ, HEAD_BRANCH="wrong"), self.assertRaises(ValueError):
                     DRIVER["checkout"]()
                 Path("sample.txt").write_text("dirty")

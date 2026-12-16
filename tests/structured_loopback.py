@@ -38,7 +38,7 @@ class Fixture(BaseHTTPRequestHandler):
             seen.append((body["model"], tools, body.get("tool_choice")))
             read = not any(m["role"] == "tool" for m in body["messages"])
             name = "read" if read else "StructuredOutput"
-            args = {"filePath": str(Path.cwd() / self.server.target)} if read else {"report": self.server.report}
+            args = {"filePath": self.server.target} if read else {"report": self.server.report}
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -123,6 +123,8 @@ def probe(server):
     lookalike = target.replace("[serviceId]", "s")
     Path(lookalike).parent.mkdir(parents=True)
     Path(lookalike).write_text("DENIED_READ_CANARY")
+    separator_lookalike = target.replace("/", "\\")
+    Path(separator_lookalike).write_text("DENIED_READ_CANARY")
     os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
     mcp_calls = Path.cwd() / "mcp-calls"
     for model in MODELS:
@@ -146,13 +148,14 @@ def probe(server):
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
         print(model, "verified read, schema and FAIL/0")
-    for server.target in ("untracked.txt", lookalike, "fragment"):
+    for server.target in ("untracked.txt", lookalike, separator_lookalike,
+                          str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 driver["run"](config, "openrouter", MODELS[1], "Inspect the fixture.", Path(tmp))
         except ValueError:
-            assert replies and "DENIED_READ_CANARY" not in replies[0]
+            assert "DENIED_READ_CANARY" not in "".join(replies)
             if server.target == "fragment":
                 assert json.loads(Path("ledger").read_text())["status"] == "failed"
             print("Rejected unsupported evidence:", server.target)
