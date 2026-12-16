@@ -109,7 +109,9 @@ def checked(messages, session, provider, model, files, eligible, root=None):
                 if (state["status"] == "error" and str(path) not in files
                         and not (root / path).exists() and not state.get("output")):
                     continue
-                require(str(path) in files, "structured_path_unapproved")
+                if str(path) not in files:
+                    kind = "directory" if (root / path).is_dir() else "file" if (root / path).exists() else "missing"
+                    raise EvidenceFailure("structured_path_" + kind + "_" + state["status"])
                 if state["status"] == "error":
                     failed_reads.add(path)
                 elif re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):

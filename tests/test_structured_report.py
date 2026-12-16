@@ -95,7 +95,7 @@ class StructuredTests(unittest.TestCase):
         cases = []
         messages = fixture()
         messages[1]["parts"][0]["state"]["input"]["filePath"] = CANARY
-        cases.append((messages, "structured_path_unapproved"))
+        cases.append((messages, "structured_path_missing_completed"))
         messages = fixture()
         messages[1]["info"]["modelID"] = CANARY
         cases.append((messages, "structured_turn_identity"))
