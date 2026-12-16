@@ -123,6 +123,16 @@ class SetupPrivacyTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_HTTP_RESPONSE_BODY_CANARY", result.stdout + result.stderr)
         self.assertNotIn("PRIVATE_MCP_CANARY", result.stdout + result.stderr)
 
+    def test_structured_session_never_writes_credentials_to_checkout(self):
+        config = self.directory / "opencode.json"
+        config.write_text("tracked fixture")
+        result = self.run_script("setup-mcp.sh", PROVIDER="opencode", TEST_USABLE_TOKEN="PRIVATE_CANARY",
+                                 OPENCODE_STRUCTURED_REPORT="true")
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("PRIVATE_CANARY", result.stdout + result.stderr)
+        self.assertEqual(config.read_text(), "tracked fixture")
+        self.assert_private("opencode.json")
+
     def test_config_preview_cannot_leak_quoted_multiline_credential(self):
         secret = 'synthetic"\nPRIVATE_CREDENTIAL_CANARY'
         for provider, filename in (("opencode", "opencode.json"), ("gemini", "gemini-settings.json")):

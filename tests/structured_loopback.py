@@ -1,0 +1,184 @@
+"""Explicit offline compatibility probe. Requires OpenCode 1.18.17 on PATH."""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = Path(__file__).resolve().parents[1]
+driver = runpy.run_path(str(ROOT / "scripts/opencode-structured.py"))
+parse = runpy.run_path(str(ROOT / "scripts/parse-validation-report.py"))["parse_report"]
+REPORT = "# PR Validation Report\n\n## Validation Outcome\n- **Status**: FAIL\n- **Critical Issues**: 0"
+MODELS = ["anthropic/claude-haiku-4.5", "openai/gpt-5-mini"]
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in body.get("tools", [])}
+        message = {"role": "assistant", "content": "Separate narration."}
+        if tools and self.server.reject:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": {"code": 400,
+                "message": "invalid schema for function PRIVATE_API_CANARY"}}).encode())
+            return
+        if tools:
+            seen.append((body["model"], tools, body.get("tool_choice")))
+            read = not any(m["role"] == "tool" for m in body["messages"])
+            name = "read" if read else "StructuredOutput"
+            args = {"filePath": str(Path.cwd() / self.server.target)} if read else {"report": REPORT}
+            if read and self.server.target == "fragment":
+                name, args = "grounding_fragment", {"uuid": "invalid"}
+            if not read:
+                replies.append(json.dumps([m["content"] for m in body["messages"] if m["role"] == "tool"]))
+            message["tool_calls"] = [{"index": 0, "id": "call_" + name, "type": "function",
+                                      "function": {"name": name, "arguments": json.dumps(args)}}]
+        reason = "tool_calls" if tools else "stop"
+        fields = dict(id="chatcmpl-fixture", model=body["model"], created=1800000000)
+        usage = dict(prompt_tokens=100, completion_tokens=50, total_tokens=150)
+        self.send_response(200)
+        if body.get("stream"):
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for delta, finish in [(message, None), ({}, reason)]:
+                event = dict(**fields, object="chat.completion.chunk",
+                             choices=[dict(index=0, delta=delta, finish_reason=finish)])
+                if finish:
+                    event["usage"] = usage
+                self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+        else:
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(**fields, object="chat.completion",
+                                             choices=[dict(index=0, message=message, finish_reason=reason)],
+                                             usage=usage)).encode())
+
+
+def timeout(*args):
+    raise TimeoutError()
+
+
+def mcp():
+    # A noisy catalog with an unsupported schema must never reach either model.
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        if request["method"] == "initialize":
+            value = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                     "serverInfo": {"name": "synthetic", "version": "1"}}
+        else:
+            schema = {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}}
+            value = {"tools": [{"name": name, "inputSchema": schema}
+                               for name in ("agentic-search-fragments", "search-memory-fragments")] +
+                              [{"name": "unrelated", "inputSchema": {"type": "object",
+                                "properties": {"broken": {"type": "array"}}}}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": value}), flush=True)
+
+
+def probe(server):
+    os.environ.update(NO_PROXY="127.0.0.1", HTTP_PROXY="http://127.0.0.1:1",
+                      HTTPS_PROXY="http://127.0.0.1:1", DO_NOT_TRACK="1",
+                      OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_AUTOUPDATE="true")
+    git = driver["git"]
+    git("init", "-q")
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-qm", "base")
+    Path("sample.txt").write_text("SYNTHETIC_READ_CANARY\n")
+    git("add", "sample.txt")
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "head")
+    for key, rev in (("BASE_BRANCH", "HEAD^"), ("HEAD_BRANCH", "HEAD")):
+        sha = git("rev-parse", rev)
+        os.environ[key] = sha
+        git("update-ref", "refs/remotes/origin/" + sha, sha)
+    endpoint = "http://127.0.0.1:%s/api/v1" % server.server_port
+    server.reject = False
+    server.target = "sample.txt"
+    Path("opencode.json").write_text("invalid project config must be ignored")
+    Path("untracked.txt").write_text("DENIED_READ_CANARY")
+    os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
+    for model in MODELS:
+        replies.clear()
+        seen.clear()
+        config = {"mcp": {"usable": {"type": "local", "command": [
+            sys.executable, "-I", str(ROOT / "tests/structured_loopback.py"), "mcp"]}}, "autoupdate": False, "provider": {"openrouter": {
+            "options": {"baseURL": endpoint, "apiKey": "fixture"},
+            "models": {name: {"status": "active"} for name in MODELS}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect sample.txt.", Path(tmp))
+        assert result == REPORT and parse(result)["status"] == "failed"
+        assert len(seen) == 2
+        assert len(replies) == 1 and "SYNTHETIC_READ_CANARY" in replies[0]
+        for selected, tools, choice in seen:
+            assert selected == model and choice == "required"
+            assert set(tools) == {"read", "grounding_fragment", "StructuredOutput",
+                                  "usable_search-memory-fragments", "usable_agentic-search-fragments"}, set(tools)
+            for name, schema in tools.items():
+                assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
+                assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
+            assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
+        print(model, "verified read, schema and FAIL/0")
+    for server.target in ("untracked.txt", "fragment"):
+        replies.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", MODELS[1], "Inspect the fixture.", Path(tmp))
+        except ValueError:
+            assert replies and "DENIED_READ_CANARY" not in replies[0]
+            if server.target == "fragment":
+                assert json.loads(Path("ledger").read_text())["status"] == "failed"
+            print("Rejected unsupported evidence:", server.target)
+        else:
+            raise AssertionError("Uninspected report accepted")
+    server.reject = True
+    summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            driver["run"](config, "openrouter", MODELS[1], "Inspect sample.txt.", Path(tmp))
+    except driver["ProviderFailure"] as failure:
+        event = {"type": "error", "error": failure.args[0]}
+        metadata = summarize("opencode", json.dumps(event), "")
+        assert metadata["status_codes"] == [400] and metadata["retryable"] is False, metadata
+        assert metadata["failure_categories"] == ["invalid_schema"], metadata
+        assert "PRIVATE_API_CANARY" not in json.dumps(metadata)
+        print("HTTP 400 invalid_schema correctly rejected with redacted diagnostics")
+    else:
+        raise AssertionError("Provider rejection accepted")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["mcp"]:
+        mcp()
+        sys.exit(0)
+    seen, replies = [], []
+    safe = {key: os.environ[key] for key in ("PATH", "HOME")}
+    os.environ.clear()
+    os.environ.update(safe)
+    signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(60)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as work:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        old = Path.cwd()
+        try:
+            os.chdir(work)
+            os.environ["XDG_DATA_HOME"] = work
+            os.environ["XDG_CONFIG_HOME"] = work
+            os.environ["OPENCODE_DISABLE_MODELS_FETCH"] = "true"
+            assert subprocess.check_output(["opencode", "--version"], text=True).strip() == "1.18.17"
+            probe(server)
+        finally:
+            os.chdir(old)
+            server.shutdown()

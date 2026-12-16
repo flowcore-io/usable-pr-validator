@@ -1,0 +1,228 @@
+"""One isolated OpenCode session. Only the verified report leaves this process."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+FORMAT = {"type": "json_schema", "retryCount": 0, "schema": {
+    "type": "object", "required": ["report"], "additionalProperties": False,
+    "properties": {"report": {"type": "string"}},
+}}
+COMPETING = re.compile(r"PR Validation Report|Validation Outcome|Critical Issues|\b(?:PASS|FAIL)\b", re.I)
+
+
+VERDICT_FIELD = re.compile(r"(?im)^[ \t>#|*+_-]*(?:(?:overall|final|review|validation)[ \t]+)?"
+                           r"(status|critical issues|verdict|outcome)[*_ \t]*[:|]")
+DISCOVERY = {"usable_search-memory-fragments", "usable_agentic-search-fragments", "grounding_fragment"}
+
+
+class IncompleteReport(ValueError):
+    """Only a missing terminal response permits another whole-review attempt."""
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid review evidence")
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-pager", *args], text=True).rstrip("\n")
+
+
+def checkout():
+    head, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+    base = os.environ["BASE_BRANCH"]
+    require(re.fullmatch("[a-f0-9]{40}", base) and head == os.environ["HEAD_BRANCH"])
+    require(git("rev-parse", "origin/" + base, "origin/" + head).splitlines() == [base, head])
+    require(not git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD"))
+    # OpenCode matches read permissions against worktree-relative glob patterns.
+    # Never translate a symlink, glob metacharacter or untracked file into a grant.
+    files = set()
+    for entry in git("ls-tree", "-rz", "HEAD").split("\0"):
+        if entry.startswith("100"):
+            name = entry.split("\t", 1)[1]
+            path = Path(name)
+            if (re.fullmatch(r"[\w./@() +\-]+", name) and path.resolve() == path.absolute()
+                    and path.is_file() and not path.name.startswith(".env")):
+                files.add(name)
+    changed = git("diff", "--no-renames", "--name-only", "-z", base + "..." + head).split("\0")
+    eligible = files.intersection(changed)
+    require(eligible)
+    return head, tree, files, eligible
+
+
+def checked(messages, session, provider, model, files, eligible):
+    user, *turns = messages
+    require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns)
+    require(len({message["info"]["id"] for message in messages}) == len(messages))
+    inspected = False
+    for turn in turns:
+        info, parts = turn["info"], turn["parts"]
+        require(info["sessionID"] == session and info["parentID"] == user["info"]["id"]
+                and info["role"] == "assistant" and not info.get("error")
+                and info["providerID"] == provider and info["modelID"] == model
+                and info["time"]["completed"] and info["finish"] in ("stop", "tool-calls"))
+        calls = []
+        for part in parts:
+            require(part["messageID"] == info["id"] and part["sessionID"] == session)
+            if part["type"] == "tool":
+                require(part["state"]["status"] == "completed")
+                calls.append(part)
+            if part["type"] == "text":
+                require(not COMPETING.search(part["text"]))
+        if turn is turns[-1]:
+            if "structured" not in info and not calls:
+                raise IncompleteReport()
+            obj = info["structured"]
+            require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str))
+            require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
+                    and calls[0]["state"]["input"] == obj)
+            fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
+            require(sorted(fields) == ["critical issues", "status"])
+            return obj["report"]
+        require("structured" not in info and calls and info["finish"] == "tool-calls")
+        for call in calls:
+            require(call["tool"] in DISCOVERY or call["tool"] == "read")
+            if call["tool"] == "read":
+                state = call["state"]
+                path = Path(state["input"]["filePath"]).resolve().relative_to(Path.cwd())
+                require(str(path) in files)
+                if str(path) in eligible and re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
+                    inspected = True
+
+
+class ProviderFailure(Exception):
+    pass
+
+
+def collect(stream, session):
+    # OpenCode 1.18.17's bulk history endpoint cannot decode a json_schema
+    # user message. Use the same per-session event subscription as its CLI.
+    messages = {}
+    parts = {}
+    for line in stream:
+        if not line.startswith(b"data: "):
+            continue
+        event = json.loads(line[6:])
+        kind, props = event["type"], event.get("properties", {})
+        if props.get("sessionID") != session:
+            continue
+        if kind == "session.error":
+            raise ProviderFailure(props["error"])
+        if kind == "message.updated":
+            info = props["info"]
+            if info.get("error"):
+                raise ProviderFailure(info["error"])
+            messages[info["id"]] = info
+        elif kind == "message.part.updated":
+            part = props["part"]
+            parts.setdefault(part["messageID"], {})[part["id"]] = part
+        elif kind == "session.idle":
+            require(set(parts) == set(messages))
+            return [{"info": info, "parts": list(parts[key].values())} for key, info in messages.items()]
+    raise IncompleteReport("interrupted session")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def run(config, provider, model, prompt, scratch):
+    head, tree, files, eligible = checkout()
+    config.pop("tools", None)
+    config.update(model=provider + "/" + model, small_model=provider + "/" + model,
+                  enabled_providers=[provider], share="disabled", snapshot=False, lsp=False,
+                  permission={"*": "deny", "read": {"*": "deny", **dict.fromkeys(sorted(files), "allow")},
+                              **dict.fromkeys(sorted(DISCOVERY), "allow"), "StructuredOutput": "allow"})
+    config["mcp"]["grounding"] = {"type": "local", "command": [
+        sys.executable, "-I", str(Path(__file__).with_name("fragment-tool.py"))]}
+    # The reviewed checkout cannot inject configuration or inherit runner credentials.
+    keys = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY",
+            "MCP_SECRET_NAME", "WORKSPACE_ID", "USABLE_GROUNDING_LEDGER",
+            os.environ.get("MCP_SECRET_NAME", "USABLE_API_TOKEN"), provider.upper() + "_API_KEY")
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    for key in ("DATA_HOME", "CACHE_HOME", "CONFIG_HOME", "STATE_HOME"):
+        env["XDG_" + key] = str(scratch / key)
+    for flag in ("PROJECT_CONFIG", "DEFAULT_PLUGINS", "EXTERNAL_SKILLS", "CLAUDE_CODE",
+                 "AUTOCOMPACT", "SHARE", "AUTOUPDATE", "MODELS_FETCH", "MDNS", "FILEWATCHER"):
+        env["OPENCODE_DISABLE_" + flag] = "true"
+    cfg = scratch / "opencode.json"
+    cfg.write_text(json.dumps(config))
+    env["OPENCODE_CONFIG"] = str(cfg)
+    env["OPENCODE_SERVER_USERNAME"] = "opencode"
+    env["OPENCODE_SERVER_PASSWORD"] = secrets.token_urlsafe(40)
+    auth = base64.b64encode(("opencode:" + env["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    server = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", "0"],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        url = re.search(r"http://127\.0\.0\.1:\d+\s*$", server.stdout.readline()).group().strip()
+
+        def request(path, body=None):
+            data = json.dumps(body).encode() if body is not None else None
+            return opener.open(urllib.request.Request(url + path, data=data, headers={
+                "Authorization": "Basic " + auth, "Content-Type": "application/json"}))
+
+        with request("/session", {}) as response:
+            session = json.load(response)["id"]
+        require(re.fullmatch("ses_[a-zA-Z0-9]+", session))
+        prompt += f"""
+
+Action-owned transport: the action ran git rev-parse HEAD 'HEAD^{{tree}}' and verified
+HEAD {head}, tree {tree}, and both comparison refs before this request.
+Use this identity in place of a shell command. Inspect relevant changed files and
+surrounding code with read before reporting. Use Usable search for discovery and
+grounding_fragment for additional UUID reads instead of invoking a shell.
+Submit the entire final Markdown answer in StructuredOutput.report, starting
+with # PR Validation Report. Do not repeat a verdict outside that field."""
+        body = {"model": {"providerID": provider, "modelID": model}, "format": FORMAT,
+                "parts": [{"type": "text", "text": prompt}]}
+        with request("/event") as stream:
+            with request("/session/" + session + "/prompt_async", body) as response:
+                require(response.status == 204)
+            messages = collect(stream, session)
+        return checked(messages, session, provider, model, files, eligible)
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+        server.stdout.close()
+
+
+def main():
+    try:
+        with tempfile.TemporaryDirectory(dir=sys.argv[3]) as directory:
+            report = run(json.loads(Path("/tmp/opencode.json").read_text()), sys.argv[1], sys.argv[2],
+                         sys.stdin.read(), Path(directory))
+        sys.stdout.write(report)
+        return 0
+    except ProviderFailure as exc:
+        # Only the private transcript receives the error. The existing bounded
+        # error summarizer controls the metadata visible in job logs.
+        error = exc.args[0]
+        if (error.get("name") == "StructuredOutputError" and
+                not any(key in error.get("data", {}) for key in ("isRetryable", "statusCode", "code"))):
+            error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
+    except IncompleteReport:
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
+    except Exception:
+        # Checkout, permissions, integrity and local configuration errors
+        # cannot be repaired by switching to the fallback model.
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": False}}
+    print(json.dumps({"type": "error", "error": error}))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

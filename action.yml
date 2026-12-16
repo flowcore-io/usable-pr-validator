@@ -102,6 +102,10 @@ inputs:
     description: 'AI provider to use (opencode or gemini)'
     required: false
     default: 'opencode'
+  opencode-structured-report:
+    description: 'Use an isolated OpenCode session with a verified report tool and tracked-file reads. Requires immutable base/head SHAs and web fetch disabled.'
+    required: false
+    default: 'false'
   opencode-provider:
     description: 'AI provider for OpenCode (e.g., openrouter, anthropic, openai)'
     required: false
@@ -176,6 +180,7 @@ runs:
         VALIDATOR_ALLOW_WEB_FETCH: ${{ inputs.allow-web-fetch }}
         VALIDATOR_MAX_RETRIES: ${{ inputs.max-retries }}
         VALIDATOR_TIMEOUT: ${{ inputs.timeout-minutes }}
+        OPENCODE_STRUCTURED_REPORT: ${{ inputs.opencode-structured-report }}
         VALIDATOR_PROVIDER: ${{ inputs.provider }}
         VALIDATOR_OPENCODE_PROVIDER: ${{ inputs.opencode-provider }}
         VALIDATOR_FALLBACK_PROVIDER: ${{ inputs.fallback-opencode-provider }}
@@ -219,6 +224,12 @@ runs:
           exit 1
         fi
         
+        if [[ ! "$OPENCODE_STRUCTURED_REPORT" =~ ^(true|false)$ ]] ||
+           [[ "$OPENCODE_STRUCTURED_REPORT" == true && ( "$VALIDATOR_PROVIDER" != opencode || "$VALIDATOR_ALLOW_WEB_FETCH" != false ) ]]; then
+          echo "::error::Invalid structured report mode. Requires OpenCode with web fetch disabled."
+          exit 1
+        fi
+
         # Validate boolean inputs
         if [[ ! "$VALIDATOR_DYNAMIC_PROMPTS" =~ ^(true|false)$ ]]; then
           echo "::error::Invalid use-dynamic-prompts. Must be: true or false"
@@ -444,6 +455,7 @@ runs:
         PROVIDER: ${{ inputs.provider }}
         OPENCODE_PROVIDER: ${{ inputs.opencode-provider }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}
+        OPENCODE_STRUCTURED_REPORT: ${{ inputs.opencode-structured-report }}
         FALLBACK_OPENCODE_PROVIDER: ${{ inputs.fallback-opencode-provider }}
         FALLBACK_OPENCODE_MODEL: ${{ inputs.fallback-opencode-model }}
       run: |
@@ -490,6 +502,7 @@ runs:
         GEMINI_MODEL: ${{ inputs.gemini-model }}
         OPENCODE_PROVIDER: ${{ inputs.opencode-provider }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}
+        OPENCODE_STRUCTURED_REPORT: ${{ inputs.opencode-structured-report }}
         FALLBACK_OPENCODE_PROVIDER: ${{ inputs.fallback-opencode-provider }}
         FALLBACK_OPENCODE_MODEL: ${{ inputs.fallback-opencode-model }}
         MAX_RETRIES: ${{ inputs.max-retries }}
@@ -596,6 +609,7 @@ runs:
       if: always()
       shell: bash
       env:
+        OPENCODE_STRUCTURED_REPORT: ${{ inputs.opencode-structured-report }}
         REPORT_PATH: ${{ steps.publication.outputs.report_path }}
       run: |
         # Remove temporary files containing sensitive data
@@ -607,7 +621,7 @@ runs:
         rm -f /tmp/validation-report.candidate.*
         rm -f /tmp/validation-report.safe.*
         rm -f /tmp/opencode.json
-        rm -f ./opencode.json
+        if [ "$OPENCODE_STRUCTURED_REPORT" != true ]; then rm -f ./opencode.json; fi
         rm -f /tmp/usable-grounding-ledger.jsonl
         rm -f /tmp/usable-required-fragments.txt
         rm -f /tmp/usable-required-grounding.md

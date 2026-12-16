@@ -152,6 +152,7 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `required-fragment-ids` | Comma- or whitespace-separated fragment UUIDs to retrieve and verify before validation. Empty keeps legacy discovery behavior but reports grounding as `not-required`, not `complete`. | | |
 | `merge-custom-prompt` | Merge fetched Usable prompt with custom `prompt-file` (only when both are provided) | | `true` |
 | `provider` | AI provider to use (`opencode` or `gemini`) | | `opencode` |
+| `opencode-structured-report` | Verify a dedicated OpenCode report tool and changed-file reads in an isolated session | | `false` |
 | `opencode-provider` | AI provider for OpenCode (e.g., `openrouter`, `anthropic`, `openai`) | | `openrouter` |
 | `opencode-model` | Model ID for OpenCode | | `moonshotai/kimi-k2.5` |
 | `fallback-opencode-provider` | Optional provider to use after retryable failures or an explicit missing-model error; empty disables fallback | | |
@@ -174,6 +175,16 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `allow-web-fetch` | Allow AI to use web_fetch tool for external resources (security consideration) | | `false` |
 
 > **Note**: You must set the `USABLE_API_TOKEN` secret and either `OPENCODE_API_KEY` (default provider) or `GEMINI_SERVICE_ACCOUNT_KEY` (gemini provider). Usable MCP integration is required for this action.
+
+### Verified OpenCode reports (opt-in)
+
+Set `opencode-structured-report: 'true'` with `provider: opencode`, `allow-web-fetch: 'false'` and full event commit SHAs for `base-ref` and `head-ref`. Check out the exact head with full history and keep tracked files clean. Leave the option off for deletion-only changes, reviews requiring shell or external access, and workflows using branch names.
+
+Each attempt starts a password-protected loopback session with fresh state under the existing shared deadline. The action verifies HEAD, its tree and both remote refs. It supplies that identity to the model and limits tools to reading eligible tracked files, Usable search, the ledger-backed `grounding_fragment` UUID reader and `StructuredOutput`. At least one completed read of nonempty lines in a changed file must precede the single final report. This proves tool use. Reviewers must still inspect all relevant code and report insufficient evidence. Symlinks, untracked paths, environment files and filenames outside the safe path alphabet cannot satisfy inspection.
+
+Separate narration is never part of the report. A competing verdict, incomplete session, tool error or inconsistent final call fails closed. The exact Markdown field goes through the existing parser, grounding ledger, publication controls and failure gates. A FAIL with no critical findings remains FAIL. No models or fallback settings change. Disable this input to restore the CLI transport.
+
+For an offline adapter check, run `python3 tests/structured_loopback.py` with OpenCode 1.18.17 on PATH. The probe uses a temporary Git fixture, synthetic catalog and loopback provider responses. It does not certify hosted provider compatibility.
 
 ### 🧠 System Prompts (Automatic)
 

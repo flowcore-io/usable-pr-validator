@@ -647,8 +647,12 @@ run_opencode() {
     chmod 600 "$PROVIDER_OUTPUT_PATH" "$PROVIDER_STDERR_PATH"
     # The shared deadline is hard: do not give a TERM-ignoring provider an
     # additional grace period beyond the remaining validation budget.
-    timeout --signal=KILL "${remaining_seconds}s" \
-      opencode run --format json -m "$full_model" \
+    local -a command=(opencode run --format json -m "$full_model")
+    if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ]; then
+      command=(python3 -I "$SCRIPT_DIR/scripts/opencode-structured.py"
+        "$opencode_provider" "$model" "$PROVIDER_OUTPUT_DIR")
+    fi
+    timeout --signal=KILL "${remaining_seconds}s" "${command[@]}" \
       < "$prompt_file" > "$PROVIDER_OUTPUT_PATH" 2> "$PROVIDER_STDERR_PATH"
     local exit_code=$?
 
@@ -656,6 +660,13 @@ run_opencode() {
 
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    # An unresolved grounding attempt is permanent for this invocation.
+    # Do not spend another attempt or switch models after ledger damage.
+    if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ] && ! grounding_result >/dev/null; then
+      echo "::error::Grounding became incomplete during the structured review"
+      return 1
+    fi
 
     if [ $exit_code -eq 0 ]; then
       echo "✅ OpenCode CLI completed successfully (exit code: 0)"
@@ -668,6 +679,10 @@ run_opencode() {
         return 0
       fi
       rm -f "$probe_file"
+      if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ]; then
+        echo "::error::The submitted structured verdict is invalid"
+        return 1
+      fi
       echo "::warning::Incomplete final assistant report detected; retrying the whole review within configured limits"
       retry_count=$((retry_count + 1))
       if [ $retry_count -le "$max_retries" ]; then
@@ -737,7 +752,10 @@ extract_report() {
     return 1
   fi
 
-  if ! "$SCRIPT_DIR/scripts/extract-provider-report.py" \
+  if [ "$provider" = opencode ] && [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ]; then
+    # Only the verified StructuredOutput field is written on successful exit.
+    cat "$full_output" > "$candidate_file" || return 1
+  elif ! "$SCRIPT_DIR/scripts/extract-provider-report.py" \
       --provider "$provider" "$full_output" > "$candidate_file"; then
     echo "::error::Could not isolate the final assistant response from provider output"
     return 1
@@ -852,6 +870,18 @@ main() {
     run_gemini "$prompt_with_replacements" || rc=$?
   fi
 
+  # A provider may have failed after starting an additional grounding read.
+  grounding_rc=0
+  grounding_json=$(grounding_result) || grounding_rc=$?
+  if [ "$grounding_rc" -gt 1 ]; then
+    echo "::error::Grounding ledger is malformed after validation"
+    grounding_status="incomplete"
+    publish_safe_error_report "The grounding ledger became invalid after provider execution."
+    write_outputs "error" "false" "0" "incomplete"
+    exit 1
+  fi
+  grounding_status=$(json_field "$grounding_json" status)
+
   if [ "$rc" -ne 0 ]; then
     echo "::error::Validation execution failed"
 
@@ -886,17 +916,6 @@ main() {
   fi
   echo "::endgroup::"
 
-  grounding_rc=0
-  grounding_json=$(grounding_result) || grounding_rc=$?
-  if [ "$grounding_rc" -eq 2 ]; then
-    echo "::error::Grounding ledger is malformed after validation"
-    rm -f "$candidate_file"
-    grounding_status="incomplete"
-    publish_safe_error_report "The grounding ledger became invalid after provider execution."
-    write_outputs "error" "false" "0" "incomplete"
-    exit 1
-  fi
-  grounding_status=$(json_field "$grounding_json" status)
   if ! "$SCRIPT_DIR/scripts/enforce-grounding-report.py" "$candidate_file" \
     --status "$grounding_status" \
     --required-count "$(json_field "$grounding_json" required_count)" \

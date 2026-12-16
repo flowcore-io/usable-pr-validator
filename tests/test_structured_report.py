@@ -1,0 +1,250 @@
+"""Synthetic protocol, privacy, verification and verdict regressions."""
+
+from copy import deepcopy
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = runpy.run_path(str(ROOT / "scripts/opencode-structured.py"))
+PARSE = runpy.run_path(str(ROOT / "scripts/parse-validation-report.py"))["parse_report"]
+REPORT = "# PR Validation Report\n\n## Validation Outcome\n- **Status**: FAIL\n- **Critical Issues**: 0"
+CANARY = "PRIVATE_PROVIDER_CANARY"
+
+
+def fixture(report=REPORT):
+    def assistant(key, tool, args):
+        info = {"sessionID": "s", "id": key, "parentID": "user", "role": "assistant",
+                "time": {"completed": 1}, "finish": "tool-calls", "providerID": "p", "modelID": "m"}
+        part = {"id": key + "_tool", "messageID": key, "sessionID": "s", "type": "tool", "tool": tool,
+                "state": {"status": "completed", "input": args, "output": "1: " + CANARY}}
+        return {"info": info, "parts": [part]}
+
+    final = assistant("last", "StructuredOutput", {"report": report})
+    final["info"]["structured"] = {"report": report}
+    final["parts"].append({"id": "narration", "messageID": "last", "sessionID": "s",
+                           "type": "text", "text": "I finished inspecting the fixture."})
+    return [{"info": {"role": "user", "id": "user", "sessionID": "s"},
+             "parts": [{"id": "prompt", "messageID": "user", "sessionID": "s", "type": "text"}]},
+            assistant("first", "read", {"filePath": "sample.txt"}), final]
+
+
+def evaluate(messages):
+    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"})
+    return PARSE(report)
+
+
+class StructuredTests(unittest.TestCase):
+    def test_outcomes_and_narration(self):
+        for verdict, count in [("PASS", 0), ("FAIL", 0), ("FAIL", 7)]:
+            report = REPORT.replace("FAIL", verdict)[:-1] + str(count)
+            with self.subTest(verdict=verdict, count=count):
+                self.assertEqual(evaluate(fixture(report)), {
+                    "status": "passed" if verdict == "PASS" else "failed",
+                    "passed": verdict == "PASS", "critical_issues": count})
+
+    def test_bad_report_still_rejected_inside_tool(self):
+        for report in ("", "Unexpected intro.\n" + REPORT, REPORT + "\n" + REPORT,
+                       REPORT[:-1], REPORT.replace("FAIL", "PASS")[:-1] + "1",
+                       REPORT.replace("FAIL", "UNKNOWN"), REPORT + "\n- **Status**: PASS",
+                       REPORT + "\n## Validation Outcome", REPORT.replace("0", "1001"),
+                       REPORT.replace("## Validation Outcome", "- **Status**: FAIL\n## Validation Outcome")
+                       .replace("Status**: FAIL\n- **Critical", "Status**: PASS\n- **Critical"),
+                       REPORT.replace("FAIL", "PASS").replace("## Validation Outcome",
+                           "## Summary\n**Verdict**: FAIL\n## Validation Outcome"),
+                       REPORT + "\n## Appendix\n- **Critical Issues**: 5"):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                evaluate(fixture(report))
+
+    def test_invalid_or_uninspected_sessions_fail_closed(self):
+        for case in ("session", "parent", "model", "provider", "part", "mixed", "no-read", "directory",
+                     "empty", "wrong-file", "tool-error", "pending", "duplicate", "mismatch", "no-tool",
+                     "competing", "earlier", "error", "unfinished", "length", "content-filter", "extra", "unexpected", "unapproved"):
+            messages = fixture()
+            first, final = messages[1:]
+            info, parts = final["info"], final["parts"]
+            read = first["parts"][0]["state"]
+            if case == "session": info["sessionID"] = "other"
+            if case == "parent": info["parentID"] = "other"
+            if case == "model": info["modelID"] = "other"
+            if case == "provider": info["providerID"] = "other"
+            if case == "part": parts[0]["messageID"] = "earlier"
+            if case == "mixed": parts[0]["sessionID"] = "other"
+            if case == "no-read": messages.pop(1)
+            if case == "directory": read["input"]["filePath"] = "."
+            if case == "empty": read["output"] = "<content>\n</content>"
+            if case == "wrong-file": read["input"]["filePath"] = "other"
+            if case == "tool-error": read["status"] = "error"
+            if case == "pending": parts[0]["state"]["status"] = "running"
+            if case == "duplicate": parts.append(deepcopy(parts[0]))
+            if case == "mismatch": parts[0]["state"]["input"]["report"] = "different"
+            if case == "no-tool": parts.pop(0)
+            if case == "competing": parts[1]["text"] = "Status: PASS"
+            if case == "earlier": first["parts"][0]["tool"] = "StructuredOutput"
+            if case == "error": info["error"] = {"name": "ContextOverflowError"}
+            if case == "unfinished": info["time"]["completed"] = None
+            if case in ("length", "content-filter"): info["finish"] = case
+            if case in ("unexpected", "unapproved"):
+                extra = deepcopy(first["parts"][0])
+                extra["id"] = "extra"
+                extra["tool"] = "bash" if case == "unexpected" else "read"
+                extra["state"]["input"]["filePath"] = "untracked"
+                first["parts"].append(extra)
+            if case == "extra": info["structured"]["extra"] = "ignored?"
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                evaluate(messages)
+
+    def test_event_stream_requires_idle_and_latest_state(self):
+        def event(kind, **props):
+            return b"data: " + json.dumps({"type": kind, "properties": {
+                "sessionID": "s", **props}}).encode() + b"\n\n"
+
+        events = []
+        for message in fixture():
+            events.append(event("message.updated", info=message["info"]))
+            for part in message["parts"]:
+                events.append(event("message.part.updated", part={**part, "state": {"status": "running"}}))
+                events.append(event("message.part.updated", part=part))
+        stream = b"".join(events)
+        collect = DRIVER["collect"]
+        self.assertFalse(evaluate(collect(io.BytesIO(stream + event("session.idle")), "s"))["passed"])
+        for suffix in (b"", b"data: {", event("session.idle", sessionID="other")):
+            with self.assertRaises(ValueError):
+                collect(io.BytesIO(stream + suffix), "s")
+        with self.assertRaises(DRIVER["ProviderFailure"]):
+            collect(io.BytesIO(event("session.error", error={"name": "APIError"})), "s")
+
+    def test_fragment_tool_never_interprets_shell_and_failed_read_marks_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger"
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "fragment", "arguments": {"uuid": "x; touch SHOULD_NOT_EXIST"}}}
+            result = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/fragment-tool.py")],
+                                    input=json.dumps(request) + "\n", text=True, capture_output=True, check=True,
+                                    cwd=tmp, env={"USABLE_GROUNDING_LEDGER": str(ledger)})
+            self.assertTrue(json.loads(result.stdout)["result"]["isError"])
+            self.assertEqual(json.loads(ledger.read_text())["status"], "failed")
+            self.assertFalse((Path(tmp) / "SHOULD_NOT_EXIST").exists())
+
+    def test_checkout_requires_exact_clean_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}):
+            old = Path.cwd()
+            try:
+                os.chdir(tmp)
+                git = DRIVER["git"]
+                git("init", "-q")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "--allow-empty", "-qm", "base")
+                Path("sample.txt").write_text("fixture")
+                Path(".env").write_text(CANARY)
+                Path("link").symlink_to("sample.txt")
+                Path("star*").write_text(CANARY)
+                git("add", "-f", ".")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "head")
+                for name, rev in (("BASE_BRANCH", "HEAD^"), ("HEAD_BRANCH", "HEAD")):
+                    sha = git("rev-parse", rev)
+                    os.environ[name] = sha
+                    git("update-ref", "refs/remotes/origin/" + sha, sha)
+                Path("untracked").write_text(CANARY)
+                self.assertEqual(DRIVER["checkout"]()[2:], ({"sample.txt"}, {"sample.txt"}))
+                with patch.dict(os.environ, HEAD_BRANCH="wrong"), self.assertRaises(ValueError):
+                    DRIVER["checkout"]()
+                Path("sample.txt").write_text("dirty")
+                with self.assertRaises(ValueError):
+                    DRIVER["checkout"]()
+            finally:
+                os.chdir(old)
+
+    def test_local_and_provider_failure_retry_policy(self):
+        main = DRIVER["main"]
+        for failure, retry in [
+            (ValueError(CANARY), False), (OSError(CANARY), False),
+            (DRIVER["IncompleteReport"](), True),
+            (DRIVER["ProviderFailure"]({"name": "StructuredOutputError", "data": {"isRetryable": False}}), False),
+            (DRIVER["ProviderFailure"]({"name": "StructuredOutputError", "data": {}}), True),
+            (DRIVER["ProviderFailure"]({"name": "APIError", "data": {"statusCode": 400, "isRetryable": False}}), False),
+        ]:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(sys, "argv", ["test", "p", "m", tmp]), \
+                    patch.object(sys, "stdin", io.StringIO("prompt")), \
+                    patch.object(sys, "stdout", io.StringIO()) as output, \
+                    patch.object(Path, "read_text", return_value="{}"), \
+                    patch.dict(main.__globals__, run=lambda *_: (_ for _ in ()).throw(failure)):
+                self.assertEqual(main(), 1)
+                self.assertNotIn(CANARY, output.getvalue())
+                self.assertIs(json.loads(output.getvalue())["error"]["data"]["isRetryable"], retry)
+
+    def test_structured_shell_policy(self):
+        for case in ("fallback", "terminal", "pending", "malformed", "bad-pass", "deadline"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                git = lambda *args: subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+                git("init", "-q")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "--allow-empty", "-qm", "base")
+                git("branch", "feature")
+                git("branch", "base")
+                scripts = root / "scripts"
+                scripts.mkdir()
+                for script in (ROOT / "scripts").glob("*.py"):
+                    if script.name != "opencode-structured.py":
+                        (scripts / script.name).symlink_to(script)
+                (scripts / "opencode-structured.py").write_text('''
+import json, os, sys, time
+with open("calls", "a") as out:
+    print(sys.argv[1], sys.argv[2], file=out)
+case = os.environ["CASE"]
+if case == "deadline":
+    time.sleep(30)
+if case in ("pending", "malformed"):
+    with open(os.environ["USABLE_GROUNDING_LEDGER"], "a") as ledger:
+        print("{" if case == "malformed" else json.dumps({"fragment_id": os.environ["ID"],
+            "attempt_id": os.environ["ID"], "status": "pending"}), file=ledger)
+if case == "bad-pass":
+    print(os.environ["REPORT"].replace("FAIL", "PASS")[:-1] + "1")
+    sys.exit(0)
+if sys.argv[2] == "primary":
+    print(json.dumps({"type": "error", "error": {"name": "StructuredOutputError",
+          "data": {"isRetryable": case in ("fallback", "pending", "malformed"), "message": "PRIVATE_PROVIDER_CANARY"}}}))
+    sys.exit(1)
+print(os.environ["REPORT"])
+''')
+                uid = "a03af556-b85c-4073-8383-08ea7b2b3b8d"
+                (root / "required").write_text(uid)
+                (root / "ledger").write_text(json.dumps({"fragment_id": uid, "status": "success"}) + "\n")
+                (root / "prompt").write_text("Inspect this synthetic fixture")
+                private = root / "private"
+                private.mkdir()
+                env = dict(PATH=os.environ["PATH"], CASE=case, REPORT=REPORT, ID=uid,
+                           ACTION_PATH=tmp, PROVIDER="opencode", OPENCODE_STRUCTURED_REPORT="true",
+                           OPENCODE_PROVIDER="openrouter", OPENCODE_MODEL="primary",
+                           FALLBACK_OPENCODE_PROVIDER="openrouter", FALLBACK_OPENCODE_MODEL="fallback",
+                           MAX_RETRIES="0", BASE_BRANCH="base", HEAD_BRANCH="feature", PR_NUMBER="1",
+                           PR_TITLE="fixture", PR_AUTHOR="fixture", PR_URL="https://example.invalid",
+                           PROMPT_FILE=str(root / "prompt"), PROMPT_OUTPUT_DIR=tmp, RUNNER_TEMP=str(private),
+                           VALIDATION_REPORT_PATH=str(root / "report"), GITHUB_OUTPUT=str(root / "outputs"),
+                           USABLE_REQUIRED_FRAGMENTS_FILE=str(root / "required"),
+                           USABLE_REQUIRED_GROUNDING_FILE=str(root / "grounding"),
+                           USABLE_GROUNDING_LEDGER=str(root / "ledger"))
+                if case == "deadline":
+                    import time
+                    env["VALIDATION_DEADLINE_EPOCH"] = str(int(time.time()) + 3)
+                proc = subprocess.run(["bash", str(ROOT / "scripts/validate.sh")], cwd=root, env=env,
+                                      text=True, capture_output=True, timeout=10)
+                self.assertEqual(proc.returncode, 0 if case == "fallback" else 1, proc.stdout + proc.stderr)
+                self.assertEqual(list(private.iterdir()), [])
+                calls = (root / "calls").read_text().splitlines()
+                self.assertEqual(calls, ["openrouter primary"] + (["openrouter fallback"] if case == "fallback" else []))
+                outputs = (root / "outputs").read_text()
+                self.assertIn("validation_passed=false", outputs)
+                self.assertIn("validation_status=" + ("failed" if case == "fallback" else "error"), outputs)
+                self.assertIn("grounding_status=" + ("incomplete" if case in ("pending", "malformed") else "complete"),
+                              outputs)
+                self.assertNotIn(CANARY, proc.stdout + proc.stderr + outputs + (root / "report").read_text())
