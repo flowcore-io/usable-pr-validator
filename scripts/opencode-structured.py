@@ -21,7 +21,7 @@ COMPETING = re.compile(r"PR Validation Report|Validation Outcome|Critical Issues
 VERDICT_FIELD = re.compile(r"(?im)^[ \t>#|*+_-]*(?:(?:overall|final|review|validation)[ \t]+)?"
                            r"(status|critical issues|verdict|outcome)[*_ \t]*[:|]")
 DISCOVERY = {"usable_search-memory-fragments", "usable_agentic-search-fragments", "grounding_fragment"}
-UUID_TEXT = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
+UUID_TEXT = re.compile(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 class IncompleteReport(ValueError):
@@ -129,7 +129,7 @@ class ProviderFailure(Exception):
     pass
 
 
-def discovery_diagnostics(parts):
+def discovery_diagnostics(parts, prompt=""):
     """Distinguish structured result IDs from mere presence in bounded private text."""
     path = os.environ.get("USABLE_GROUNDING_LEDGER")
     if not path:
@@ -145,10 +145,28 @@ def discovery_diagnostics(parts):
         search_ids = set()
         budget = 20000
         decode_budget = 4 * 1024 * 1024
+        context_budget = 4 * 1024 * 1024
+        limited = False
+
+        def context_text(value, origin):
+            nonlocal context_budget, limited
+            if not isinstance(value, str):
+                return
+            if len(value) > min(1024 * 1024, context_budget):
+                limited = True
+                return
+            context_budget -= len(value)
+            references = {value.lower() for value in UUID_TEXT.findall(value)}
+            if (failed - found) & references:
+                matches.add((origin, "unknown", None))
+                found.update(failed & references)
 
         def decode(value):
-            nonlocal decode_budget
-            if not isinstance(value, str) or len(value) > min(1024 * 1024, decode_budget):
+            nonlocal decode_budget, limited
+            if not isinstance(value, str):
+                return None
+            if len(value) > min(1024 * 1024, decode_budget):
+                limited = True
                 return None
             decode_budget -= len(value)
             search_ids.update(match.lower() for match in UUID_TEXT.findall(value))
@@ -223,8 +241,24 @@ def discovery_diagnostics(parts):
                 if (failed - found) & references:
                     matches.add(("required_grounding_text", "unknown", None))
                     found.update(failed & references)
+            else:
+                limited = True
+        configured = os.environ.get("WORKSPACE_ID", "").lower()
+        if configured in failed - found:
+            matches.add(("metadata_id", "unknown", True))
+            found.add(configured)
+        context_text(prompt, "prompt_text")
+        for message_parts in parts.values():
+            for part in message_parts.values():
+                state = part.get("state", {})
+                if state.get("status") == "completed":
+                    origin = {"read": "read_text", "grounding_fragment": "grounding_text"}.get(part.get("tool"))
+                    if origin:
+                        context_text(state.get("output"), origin)
         if failed - found:
             matches.add(("unmatched", "unknown", None))
+        if limited:
+            matches.add(("diagnostic_limit", "unknown", None))
         if failed:
             safe = [{"origin": a, "source": b, "workspace_match": c}
                     for a, b, c in sorted(matches, key=str)]
@@ -234,7 +268,7 @@ def discovery_diagnostics(parts):
         pass
 
 
-def collect(stream, session):
+def collect(stream, session, prompt=""):
     # OpenCode 1.18.17's bulk history endpoint cannot decode a json_schema
     # user message. Use the same per-session event subscription as its CLI.
     messages = {}
@@ -242,7 +276,7 @@ def collect(stream, session):
     try:
         return collect_events(stream, session, messages, parts)
     finally:
-        discovery_diagnostics(parts)
+        discovery_diagnostics(parts, prompt)
 
 
 def collect_events(stream, session, messages, parts):
@@ -366,7 +400,7 @@ or a Grounding Status section; the action supplies grounding status."""
             with request("/session/" + session + "/prompt_async", body) as response:
                 require(response.status == 204)
             diagnostic["phase"] = "stream"
-            messages = collect(stream, session)
+            messages = collect(stream, session, prompt)
         diagnostic["phase"] = "verify"
         report = checked(messages, session, provider, model, files, eligible, review)
         if catalog_only:

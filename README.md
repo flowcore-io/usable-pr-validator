@@ -856,6 +856,11 @@ contain no rejected content and do not change retry or acceptance policy.
 Unexpected local failures also expose allowlisted phase and exception-category
 labels, never exception messages, field names, paths or response bodies. They remain
 terminal; the labels identify the last operation attempted, not a proven root cause.
+Denied-read provenance also compares UUIDs privately with the review prompt,
+completed file reads and completed additional fragment output. These text labels
+prove only string presence. Each input is capped at 1,048,576 characters and their
+shared scan budget at 4,194,304; `diagnostic_limit` flags skipped oversized inputs. No identifiers,
+content or access is exposed or granted, and failed grounding reads still block.
 
 A failed read of an approved file must be followed by a successful, nonempty read
 of that same file before the final report can be accepted. Correcting an invalid

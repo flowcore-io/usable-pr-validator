@@ -84,7 +84,8 @@ class StructuredTests(unittest.TestCase):
                 with redirect_stderr(output):
                     DRIVER["discovery_diagnostics"]({"m": {"p": {"tool": "usable_search-memory-fragments", "state": {"output": oversized}}}})
                 self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]),
-                                 [{"origin": "unmatched", "source": "unknown", "workspace_match": None}])
+                                 [{"origin": "diagnostic_limit", "source": "unknown", "workspace_match": None},
+                                  {"origin": "unmatched", "source": "unknown", "workspace_match": None}])
 
     def test_plain_search_and_grounding_text_presence_is_private_and_not_result_evidence(self):
         from contextlib import redirect_stderr
@@ -106,20 +107,74 @@ class StructuredTests(unittest.TestCase):
                     output = io.StringIO()
                     with redirect_stderr(output):
                         DRIVER["discovery_diagnostics"]({"m": {"p": part}})
-                    self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]),
-                                     [{"origin": expected, "source": "unknown", "workspace_match": None}])
+                    values = [{"origin": expected, "source": "unknown", "workspace_match": None}]
+                    if case == "oversized":
+                        values.insert(0, {"origin": "diagnostic_limit", "source": "unknown", "workspace_match": None})
+                    self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]), values)
                     self.assertNotIn(identity, output.getvalue().lower())
                     self.assertNotIn(CANARY, output.getvalue())
                     self.assertEqual(json.loads(ledger.read_text())["status"], "failed")
 
     def test_provider_exception_keeps_discovery_diagnostics_and_original_failure(self):
         from contextlib import redirect_stderr
-        with patch.dict(DRIVER["collect"].__globals__, discovery_diagnostics=lambda parts: print("safe", file=sys.stderr)):
+        with patch.dict(DRIVER["collect"].__globals__, discovery_diagnostics=lambda *_: print("safe", file=sys.stderr)):
             output = io.StringIO()
             stream = io.BytesIO(b'data: {"type":"session.error","properties":{"sessionID":"s","error":{"name":"APIError"}}}\n')
             with redirect_stderr(output), self.assertRaises(DRIVER["ProviderFailure"]):
                 DRIVER["collect"](stream, "s")
             self.assertEqual(output.getvalue(), "safe\n")
+
+    def test_denied_read_context_sources_are_private_bounded_and_not_evidence(self):
+        from contextlib import redirect_stderr
+        identity = "11111111-1111-4111-8111-111111111111"
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger"
+            original = json.dumps({"fragment_id": identity, "status": "failed", "error": "http_403"}) + "\n"
+            ledger.write_text(original)
+            with patch.dict(os.environ, {"USABLE_GROUNDING_LEDGER": str(ledger)}):
+                for source, expected in (("prompt", "prompt_text"), ("read", "read_text"),
+                                         ("grounding_fragment", "grounding_text"), ("input", "unmatched"),
+                                         ("error", "unmatched"), ("oversized", "unmatched"),
+                                         ("budget", "unmatched"), ("workspace", "metadata_id")):
+                    prompt = CANARY + ("_" + identity.upper() + "_suffix" if source == "prompt" else "")
+                    state = {"status": "completed", "input": {"uuid": identity},
+                             "output": CANARY + ("_" + identity.upper() + "_suffix" if source in ("read", "grounding_fragment", "error") else "")}
+                    part = {"tool": "grounding_fragment" if source == "grounding_fragment" else "read", "state": state}
+                    parts = {"m": {"p": part}}
+                    if source == "error":
+                        state["status"] = "error"
+                    elif source == "oversized":
+                        prompt = identity + " " + "x" * (1024 * 1024)
+                    elif source == "budget":
+                        prompt = ""
+                        parts = {"m": {str(i): {"tool": "read", "state": {"status": "completed",
+                            "output": "x" * (1024 * 1024) if i < 4 else identity}} for i in range(5)}}
+                    output = io.StringIO()
+                    with patch.dict(os.environ, WORKSPACE_ID=identity if source == "workspace" else ""), redirect_stderr(output):
+                        DRIVER["discovery_diagnostics"](parts, prompt)
+                    values = json.loads(output.getvalue().split(": ", 1)[1])
+                    self.assertIn({"origin": expected, "source": "unknown",
+                                   "workspace_match": True if source == "workspace" else None}, values)
+                    self.assertEqual(any(v["origin"] == "diagnostic_limit" for v in values), source in ("oversized", "budget"))
+                    self.assertNotIn(identity, output.getvalue().lower())
+                    self.assertNotIn(CANARY, output.getvalue())
+                    self.assertEqual(ledger.read_text(), original)
+
+    def test_interrupted_collector_compares_the_original_prompt_privately(self):
+        from contextlib import redirect_stderr
+        identity = "11111111-1111-4111-8111-111111111111"
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger"
+            ledger.write_text(json.dumps({"fragment_id": identity, "status": "failed"}) + "\n")
+            output = io.StringIO()
+            with patch.dict(os.environ, USABLE_GROUNDING_LEDGER=str(ledger)), redirect_stderr(output), \
+                    self.assertRaises(DRIVER["ProviderFailure"]):
+                DRIVER["collect"](io.BytesIO(b'data: {"type":"session.error","properties":{"sessionID":"s","error":{}}}\n'),
+                                  "s", CANARY + " " + identity)
+            self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]),
+                             [{"origin": "prompt_text", "source": "unknown", "workspace_match": None}])
+            self.assertNotIn(CANARY, output.getvalue())
+            self.assertNotIn(identity, output.getvalue())
 
     def test_failed_read_requires_later_nonempty_read_of_same_approved_file(self):
         for recovery in ("same", "empty", "other", "none", "unapproved"):

@@ -31,7 +31,8 @@ class ValidationContractTests(unittest.TestCase):
                                           "denial_reason": "PRIVATE_CANARY"}) + "\n")
             safe = {"origin": "returned_fragment", "source": "graph", "workspace_match": True}
             references = [{"origin": origin, "source": "unknown", "workspace_match": None}
-                          for origin in ("search_text", "required_grounding_text")]
+                          for origin in ("search_text", "required_grounding_text", "prompt_text", "read_text",
+                                         "grounding_text", "diagnostic_limit")]
             stderr.write_text("PRIVATE_CANARY\nGrounding discovery diagnostics: " + json.dumps([
                 safe, *references, dict(safe, source="PRIVATE_CANARY"), dict(safe, workspace_match=identity),
                 dict(safe, private="PRIVATE_CANARY"), None]) + "\n")
