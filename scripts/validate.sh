@@ -462,6 +462,8 @@ Before sending your final report, check its formatting yourself. End the report
 with exactly one section named \`## Validation Outcome\`. Inside it, include
 exactly one \`- **Status**:\` line whose value is either PASS or FAIL, and exactly
 one \`- **Critical Issues**:\` line whose value is an integer from 0 to 1000.
+PASS requires zero critical issues. If any critical finding remains, use FAIL
+with the actual critical count; do not lower the count to match a PASS verdict.
 Place the colon AFTER the closing bold markers. Use hyphen bullets, not a table.
 Choose one actual status and one actual count; never copy placeholders, brackets,
 the PASS/FAIL alternatives, or duplicate fields from a template. Preserve a FAIL
@@ -665,7 +667,7 @@ run_opencode() {
     # Do not spend another attempt or switch models after ledger damage.
     if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ] && ! grounding_result >/dev/null; then
       "$SCRIPT_DIR/scripts/check-grounding-ledger.py" --required "$REQUIRED_FRAGMENTS_FILE" \
-        --ledger "$GROUNDING_LEDGER" --diagnostics || true
+        --ledger "$GROUNDING_LEDGER" --diagnostics --provider-stderr "$PROVIDER_STDERR_PATH" || true
       echo "::error::Grounding became incomplete during the structured review"
       return 1
     fi

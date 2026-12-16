@@ -42,6 +42,59 @@ def evaluate(messages):
 
 
 class StructuredTests(unittest.TestCase):
+    def test_failed_id_provenance_uses_structured_fields_and_never_content(self):
+        from contextlib import redirect_stderr
+        identity = "11111111-1111-4111-8111-111111111111"
+        workspace = "22222222-2222-4222-8222-222222222222"
+        cases = [
+            ({"fragments": [{"fragmentId": identity, "workspaceId": workspace, "provenance": {"source": "graph"}}]},
+             {"origin": "returned_fragment", "source": "graph", "workspace_match": True}),
+            ({"fragments": [{"id": identity, "workspaceId": identity}]},
+             {"origin": "returned_fragment", "source": "unknown", "workspace_match": False}),
+            ({"fragments": [{"provenance": {"path": [{"fragmentId": identity}]}}]},
+             {"origin": "nested_reference", "source": "unknown", "workspace_match": None}),
+            ({"fragments": [{"fromFragmentId": identity, "toFragmentId": identity}]},
+             {"origin": "nested_reference", "source": "unknown", "workspace_match": None}),
+            ({"fragments": [{"fragmentTypeId": identity}]},
+             {"origin": "metadata_id", "source": "unknown", "workspace_match": None}),
+            ({"fragments": [{"fragmentType": {"id": identity}}]},
+             {"origin": "metadata_id", "source": "unknown", "workspace_match": None}),
+            ({"fragments": [{"summary": identity, "title": CANARY}]},
+             {"origin": "unmatched", "source": "unknown", "workspace_match": None}),
+            ({"id": identity},
+             {"origin": "unmatched", "source": "unknown", "workspace_match": None}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger"
+            ledger.write_text(json.dumps({"fragment_id": identity, "status": "failed"}) + "\n")
+            with patch.dict(os.environ, {"USABLE_GROUNDING_LEDGER": str(ledger), "WORKSPACE_ID": workspace}):
+                for payload, expected in cases:
+                    for wrapper in (payload, {"structuredContent": payload}, {"content": [{"type": "text", "text": json.dumps(payload)}]}):
+                        part = {"tool": "usable_agentic-search-fragments", "state": {"output": json.dumps(wrapper)}}
+                        output = io.StringIO()
+                        with redirect_stderr(output):
+                            DRIVER["discovery_diagnostics"]({"m": {"p": part}})
+                        self.assertIn(expected, json.loads(output.getvalue().split(": ", 1)[1]))
+                        self.assertNotIn(identity, output.getvalue())
+                        self.assertNotIn(workspace, output.getvalue())
+                        self.assertNotIn(CANARY, output.getvalue())
+
+                output = io.StringIO()
+                oversized = json.dumps({"fragments": [{"id": identity, "summary": "x" * (1024 * 1024)}]})
+                with redirect_stderr(output):
+                    DRIVER["discovery_diagnostics"]({"m": {"p": {"tool": "usable_search-memory-fragments", "state": {"output": oversized}}}})
+                self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]),
+                                 [{"origin": "unmatched", "source": "unknown", "workspace_match": None}])
+
+    def test_provider_exception_keeps_discovery_diagnostics_and_original_failure(self):
+        from contextlib import redirect_stderr
+        with patch.dict(DRIVER["collect"].__globals__, discovery_diagnostics=lambda parts: print("safe", file=sys.stderr)):
+            output = io.StringIO()
+            stream = io.BytesIO(b'data: {"type":"session.error","properties":{"sessionID":"s","error":{"name":"APIError"}}}\n')
+            with redirect_stderr(output), self.assertRaises(DRIVER["ProviderFailure"]):
+                DRIVER["collect"](stream, "s")
+            self.assertEqual(output.getvalue(), "safe\n")
+
     def test_failed_read_requires_later_nonempty_read_of_same_approved_file(self):
         for recovery in ("same", "empty", "other", "none", "unapproved"):
             messages = fixture()

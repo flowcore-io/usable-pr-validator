@@ -22,6 +22,28 @@ def load(name, filename):
 
 
 class ValidationContractTests(unittest.TestCase):
+    def test_denial_diagnostics_revalidate_untrusted_stderr_and_ledger_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            required, ledger, stderr = [Path(tmp) / name for name in ("required", "ledger", "stderr")]
+            required.write_text("")
+            identity = "11111111-1111-4111-8111-111111111111"
+            ledger.write_text(json.dumps({"fragment_id": identity, "status": "failed", "error": "http_403",
+                                          "denial_reason": "PRIVATE_CANARY"}) + "\n")
+            safe = {"origin": "returned_fragment", "source": "graph", "workspace_match": True}
+            stderr.write_text("PRIVATE_CANARY\nGrounding discovery diagnostics: " + json.dumps([
+                safe, dict(safe, source="PRIVATE_CANARY"), dict(safe, workspace_match=identity),
+                dict(safe, private="PRIVATE_CANARY"), None]) + "\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = self.ledger.main(["--required", str(required), "--ledger", str(ledger),
+                                         "--diagnostics", "--provider-stderr", str(stderr)])
+            data = json.loads(output.getvalue())
+            self.assertEqual(code, 1)
+            self.assertEqual(data["denial_reasons"], ["unknown"])
+            self.assertEqual(data["discovery_matches"], [safe])
+            self.assertNotIn("PRIVATE_CANARY", output.getvalue())
+            self.assertNotIn(identity, output.getvalue())
+
     def test_grounding_diagnostics_exclude_identifiers_and_error_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             required, ledger = Path(tmp) / "required", Path(tmp) / "ledger"

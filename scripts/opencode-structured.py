@@ -124,11 +124,106 @@ class ProviderFailure(Exception):
     pass
 
 
+def discovery_diagnostics(parts):
+    """Classify failed IDs against structured search fields, never prose occurrences."""
+    path = os.environ.get("USABLE_GROUNDING_LEDGER")
+    if not path:
+        return
+    try:
+        with open(path, "rb") as handle:
+            ledger = handle.read(1024 * 1024 + 1)
+        if len(ledger) > 1024 * 1024:
+            return
+        records = [json.loads(line) for line in ledger.splitlines()]
+        failed = {r["fragment_id"] for r in records if r.get("status") == "failed"}
+        matches, found = set(), set()
+        budget = 20000
+        decode_budget = 4 * 1024 * 1024
+
+        def decode(value):
+            nonlocal decode_budget
+            if not isinstance(value, str) or len(value) > min(1024 * 1024, decode_budget):
+                return None
+            decode_budget -= len(value)
+            try:
+                return json.loads(value)
+            except (ValueError, RecursionError):
+                return None
+
+        def results(payload):
+            if isinstance(payload, dict):
+                for key in ("fragments", "primed"):
+                    if isinstance(payload.get(key), list):
+                        walk(payload[key], (key,))
+
+        def walk(node, location=(), source="unknown"):
+            nonlocal budget
+            budget -= 1
+            if budget < 0 or len(location) > 12:
+                return
+            if isinstance(node, list):
+                for value in node[:1000]:
+                    walk(value, location + ("item",), source)
+            elif isinstance(node, dict):
+                provenance = node.get("provenance")
+                if isinstance(provenance, dict):
+                    candidate = provenance.get("source")
+                    source = candidate if candidate in ("vector", "graph", "hybrid") else "unknown"
+                for key, value in node.items():
+                    budget -= 1
+                    if budget < 0:
+                        return
+                    if isinstance(value, str) and value.lower() in failed:
+                        origin = None
+                        if (key in ("workspaceId", "fragmentTypeId", "collectionId")
+                                or key == "id" and location[-1:] in (("fragmentType",), ("workspace",), ("collection",))):
+                            origin = "metadata_id"
+                        elif key in ("id", "fragmentId", "fromFragmentId", "toFragmentId"):
+                            origin = "returned_fragment" if key in ("id", "fragmentId") and location in (("fragments", "item"), ("primed", "item")) else "nested_reference"
+                        if origin:
+                            workspace = node.get("workspaceId")
+                            match = workspace.lower() == os.environ.get("WORKSPACE_ID", "").lower() if isinstance(workspace, str) else None
+                            matches.add((origin, source, match))
+                            found.add(value.lower())
+                    if isinstance(value, (dict, list)):
+                        walk(value, location + (key,), source)
+
+        for message_parts in parts.values():
+            for part in message_parts.values():
+                if part.get("tool") not in DISCOVERY - {"grounding_fragment"}:
+                    continue
+                output = part.get("state", {}).get("output")
+                payload = decode(output)
+                if not isinstance(payload, dict):
+                    continue
+                results(payload)
+                results(payload.get("structuredContent"))
+                for item in payload.get("content", [])[:20]:
+                    if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                        results(decode(item["text"]))
+        if failed - found:
+            matches.add(("unmatched", "unknown", None))
+        if failed:
+            safe = [{"origin": a, "source": b, "workspace_match": c}
+                    for a, b, c in sorted(matches, key=str)]
+            print("Grounding discovery diagnostics: " + json.dumps(safe), file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        # Diagnostics must not replace or relax the original validation failure.
+        pass
+
+
 def collect(stream, session):
     # OpenCode 1.18.17's bulk history endpoint cannot decode a json_schema
     # user message. Use the same per-session event subscription as its CLI.
     messages = {}
     parts = {}
+    try:
+        return collect_events(stream, session, messages, parts)
+    finally:
+        discovery_diagnostics(parts)
+
+
+def collect_events(stream, session, messages, parts):
     for line in stream:
         if not line.startswith(b"data: "):
             continue
