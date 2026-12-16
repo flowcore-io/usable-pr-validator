@@ -42,6 +42,22 @@ def evaluate(messages):
 
 
 class StructuredTests(unittest.TestCase):
+    def test_rejection_codes_are_content_free_and_non_retryable(self):
+        summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))
+        cases = []
+        messages = fixture()
+        messages[1]["parts"][0]["state"]["status"] = "error"
+        cases.append((messages, "structured_tool_incomplete"))
+        messages = fixture()
+        messages[-1]["parts"][-1]["text"] = "FAIL " + CANARY
+        cases.append((messages, "structured_competing_prose"))
+        for messages, code in cases:
+            with self.subTest(code=code), self.assertRaises(DRIVER["EvidenceFailure"]) as caught:
+                evaluate(messages)
+            self.assertEqual(caught.exception.args, (code,))
+            self.assertIn(code, summarize["ALLOWED_ERROR_CODES"])
+            self.assertNotIn(CANARY, str(caught.exception))
+
     def test_outcomes_and_narration(self):
         for verdict, count in [("PASS", 0), ("FAIL", 0), ("FAIL", 7)]:
             report = REPORT.replace("FAIL", verdict)[:-1] + str(count)
@@ -193,6 +209,7 @@ class StructuredTests(unittest.TestCase):
         main = DRIVER["main"]
         for failure, retry in [
             (ValueError(CANARY), False), (OSError(CANARY), False),
+            (DRIVER["EvidenceFailure"]("structured_permission_denied"), False),
             (DRIVER["IncompleteReport"](), True),
             (DRIVER["ProviderFailure"]({"name": "StructuredOutputError", "data": {"isRetryable": False}}), False),
             (DRIVER["ProviderFailure"]({"name": "StructuredOutputError", "data": {}}), True),

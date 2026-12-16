@@ -841,6 +841,11 @@ It does not stream or upload those files. Instead, the job log emits one content
 - provider-declared retryability
 - generic missing-field names and presence/count flags
 
+Structured reviews also emit fixed `structured_*` error codes for incomplete tools,
+competing verdict prose, missing read/final evidence, invalid verdict fields,
+permission requests, other evidence failures, or local failures. These codes
+contain no rejected content and do not change retry or acceptance policy.
+
 Messages, response bodies, response headers, URLs, tool output, and transcript
 text are never included. Use the safe metadata to distinguish authentication,
 rate-limit/server, context-window, model/configuration, and unknown failures.

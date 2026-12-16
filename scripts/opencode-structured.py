@@ -27,9 +27,13 @@ class IncompleteReport(ValueError):
     """Only a missing terminal response permits another whole-review attempt."""
 
 
-def require(condition):
+class EvidenceFailure(ValueError):
+    pass
+
+
+def require(condition, code="structured_evidence_invalid"):
     if not condition:
-        raise ValueError("invalid review evidence")
+        raise EvidenceFailure(code)
 
 
 def git(*args):
@@ -74,19 +78,19 @@ def checked(messages, session, provider, model, files, eligible, root=None):
         for part in parts:
             require(part["messageID"] == info["id"] and part["sessionID"] == session)
             if part["type"] == "tool":
-                require(part["state"]["status"] == "completed")
+                require(part["state"]["status"] == "completed", "structured_tool_incomplete")
                 calls.append(part)
             if part["type"] == "text":
-                require(not COMPETING.search(part["text"]))
+                require(not COMPETING.search(part["text"]), "structured_competing_prose")
         if turn is turns[-1]:
             if "structured" not in info and not calls:
                 raise IncompleteReport()
             obj = info["structured"]
             require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str))
             require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
-                    and calls[0]["state"]["input"] == obj)
+                    and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
-            require(sorted(fields) == ["critical issues", "status"])
+            require(sorted(fields) == ["critical issues", "status"], "structured_verdict_fields")
             return obj["report"]
         require("structured" not in info and calls and info["finish"] == "tool-calls")
         for call in calls:
@@ -117,7 +121,7 @@ def collect(stream, session):
             continue
         # A non-interactive review must never authorize a permission request.
         if kind == "permission.asked":
-            raise ValueError("permission denied")
+            raise EvidenceFailure("structured_permission_denied")
         if kind == "session.error":
             raise ProviderFailure(props["error"])
         if kind == "message.updated":
@@ -250,10 +254,12 @@ def main():
             error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
     except IncompleteReport:
         error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
+    except EvidenceFailure as exc:
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": exc.args[0]}}
     except Exception:
         # Checkout, permissions, integrity and local configuration errors
         # cannot be repaired by switching to the fallback model.
-        error = {"name": "StructuredOutputError", "data": {"isRetryable": False}}
+        error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": "structured_local_failure"}}
     print(json.dumps({"type": "error", "error": error}))
     return 1
 

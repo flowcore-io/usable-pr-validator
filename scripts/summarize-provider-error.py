@@ -23,6 +23,13 @@ ALLOWED_ERROR_NAMES = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "structured_evidence_invalid",
+    "structured_tool_incomplete",
+    "structured_competing_prose",
+    "structured_read_or_final_missing",
+    "structured_verdict_fields",
+    "structured_permission_denied",
+    "structured_local_failure",
     "authentication_error",
     "context_length_exceeded",
     "insufficient_quota",
