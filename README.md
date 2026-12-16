@@ -186,6 +186,8 @@ Separate narration is never part of the report. A competing verdict, incomplete 
 
 Report-field failures use fixed diagnostic codes for a missing or duplicate Status/Critical Issues field, or extra Verdict/Outcome fields. This classification exports no report text and preserves the same rejection and retry rules.
 
+A primary context overflow already eligible for retry skips further primary attempts when a distinct fallback is configured, within the shared deadline. Without one, existing retries apply. Failed grounding, terminal provider errors and local verification failures still stop validation.
+
 When an additional fragment read receives HTTP 403, logs include only fixed denial categories and bounded structured-search provenance classifications, with workspace-match booleans. These describe returned metadata, not proof of the fragment's actual workspace or CI permissions. UUIDs, denial bodies, queries and fragment content remain private. Unrecognized result shapes never count as structured fragment results; every denied read still blocks validation.
 
 The diagnostic fallback distinguishes UUID presence in search text or prefetched grounding text from a structured result ID. These text labels do not establish fragment identity, workspace membership or permission to read it. Scans are bounded; an unmatched ID may be outside the scanned text.

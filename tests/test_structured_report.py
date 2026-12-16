@@ -401,8 +401,9 @@ class StructuredTests(unittest.TestCase):
                 self.assertIs(json.loads(output.getvalue())["error"]["data"]["isRetryable"], retry)
 
     def test_structured_shell_policy(self):
-        for case in ("fallback", "terminal", "pending", "malformed", "bad-pass", "deadline"):
+        for case in ("fallback", "context", "context-unknown", "context-grounding", "terminal", "pending", "malformed", "bad-pass", "deadline"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                recovered = case in ("fallback", "context", "context-unknown")
                 root = Path(tmp)
                 git = lambda *args: subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
                 git("init", "-q")
@@ -422,7 +423,7 @@ with open("calls", "a") as out:
 case = os.environ["CASE"]
 if case == "deadline":
     time.sleep(30)
-if case in ("pending", "malformed"):
+if case in ("pending", "malformed", "context-grounding"):
     with open(os.environ["USABLE_GROUNDING_LEDGER"], "a") as ledger:
         print("{" if case == "malformed" else json.dumps({"fragment_id": os.environ["ID"],
             "attempt_id": os.environ["ID"], "status": "pending"}), file=ledger)
@@ -430,8 +431,13 @@ if case == "bad-pass":
     print(os.environ["REPORT"].replace("FAIL", "PASS")[:-1] + "1")
     sys.exit(0)
 if sys.argv[2] == "primary":
-    print(json.dumps({"type": "error", "error": {"name": "StructuredOutputError",
-          "data": {"isRetryable": case in ("fallback", "pending", "malformed"), "message": "PRIVATE_PROVIDER_CANARY"}}}))
+    data = {"message": "PRIVATE_PROVIDER_CANARY"}
+    if case == "context-unknown":
+        data["message"] = "provider returned error PRIVATE_PROVIDER_CANARY"
+    else:
+        data["isRetryable"] = case in ("fallback", "pending", "malformed", "context", "context-grounding")
+    print(json.dumps({"type": "error", "error": {"name": "ContextOverflowError" if case.startswith("context") else "StructuredOutputError",
+          "data": data}}))
     sys.exit(1)
 print(os.environ["REPORT"])
 ''')
@@ -445,7 +451,7 @@ print(os.environ["REPORT"])
                            ACTION_PATH=tmp, PROVIDER="opencode", OPENCODE_STRUCTURED_REPORT="true",
                            OPENCODE_PROVIDER="openrouter", OPENCODE_MODEL="primary",
                            FALLBACK_OPENCODE_PROVIDER="openrouter", FALLBACK_OPENCODE_MODEL="fallback",
-                           MAX_RETRIES="0", BASE_BRANCH="base", HEAD_BRANCH="feature", PR_NUMBER="1",
+                           MAX_RETRIES="2" if case.startswith("context") else "0", BASE_BRANCH="base", HEAD_BRANCH="feature", PR_NUMBER="1",
                            PR_TITLE="fixture", PR_AUTHOR="fixture", PR_URL="https://example.invalid",
                            PROMPT_FILE=str(root / "prompt"), PROMPT_OUTPUT_DIR=tmp, RUNNER_TEMP=str(private),
                            VALIDATION_REPORT_PATH=str(root / "report"), GITHUB_OUTPUT=str(root / "outputs"),
@@ -457,13 +463,13 @@ print(os.environ["REPORT"])
                     env["VALIDATION_DEADLINE_EPOCH"] = str(int(time.time()) + 3)
                 proc = subprocess.run(["bash", str(ROOT / "scripts/validate.sh")], cwd=root, env=env,
                                       text=True, capture_output=True, timeout=10)
-                self.assertEqual(proc.returncode, 0 if case == "fallback" else 1, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, 0 if recovered else 1, proc.stdout + proc.stderr)
                 self.assertEqual(list(private.iterdir()), [])
                 calls = (root / "calls").read_text().splitlines()
-                self.assertEqual(calls, ["openrouter primary"] + (["openrouter fallback"] if case == "fallback" else []))
+                self.assertEqual(calls, ["openrouter primary"] + (["openrouter fallback"] if recovered else []))
                 outputs = (root / "outputs").read_text()
                 self.assertIn("validation_passed=false", outputs)
-                self.assertIn("validation_status=" + ("failed" if case == "fallback" else "error"), outputs)
-                self.assertIn("grounding_status=" + ("incomplete" if case in ("pending", "malformed") else "complete"),
+                self.assertIn("validation_status=" + ("failed" if recovered else "error"), outputs)
+                self.assertIn("grounding_status=" + ("incomplete" if case in ("pending", "malformed", "context-grounding") else "complete"),
                               outputs)
                 self.assertNotIn(CANARY, proc.stdout + proc.stderr + outputs + (root / "report").read_text())

@@ -94,6 +94,13 @@ print("true" if ("ProviderModelNotFoundError" in value.get("error_names", []) or
                 "ProviderAuthError" not in value.get("error_names", []) else "false")' "$1"
 }
 
+metadata_context_exhausted() {
+  python3 -c 'import json,sys; value=json.loads(sys.argv[1]);
+print("true" if value.get("error_names") == ["ContextOverflowError"] and
+                all(code in (400, 413) for code in value.get("status_codes", [])) and
+                all(code == "context_length_exceeded" for code in value.get("error_codes", [])) else "false")' "$1"
+}
+
 ensure_validation_deadline() {
   if [ -z "${VALIDATION_DEADLINE_EPOCH:-}" ]; then
     local timeout_minutes="${VALIDATION_TIMEOUT_MINUTES:-15}"
@@ -601,7 +608,8 @@ run_gemini() {
 # Run OpenCode validation with retry logic.
 # Args: $1 prompt file, $2 opencode-provider (optional, defaults to OPENCODE_PROVIDER),
 #       $3 model id (optional, defaults to OPENCODE_MODEL).
-# Returns: 0 success | 1 terminal failure | 2 retries exhausted | 3 model unavailable.
+# Returns: 0 success | 1 terminal failure | 2 retries exhausted
+#          3 explicit model unavailability or eligible context overflow.
 # Both 2 and 3 permit the caller's configured fallback within the shared deadline.
 run_opencode() {
   local prompt_file="$1"
@@ -725,6 +733,12 @@ run_opencode() {
       fi
 
       if [ "$is_retryable" = true ]; then
+        if [ -n "${FALLBACK_OPENCODE_PROVIDER:-}" ] && [ -n "${FALLBACK_OPENCODE_MODEL:-}" ] &&
+           [ "$full_model" != "${FALLBACK_OPENCODE_PROVIDER}/${FALLBACK_OPENCODE_MODEL}" ] &&
+           [ "$(metadata_context_exhausted "$failure_metadata")" = "true" ]; then
+          echo "::warning::Configured OpenCode model exceeded its context; skipping same-model retries."
+          return 3
+        fi
         retry_count=$((retry_count + 1))
 
         if [ $retry_count -le "$max_retries" ]; then
@@ -862,11 +876,11 @@ main() {
   if [ "$provider" = "opencode" ]; then
     run_opencode "$prompt_with_replacements" "${OPENCODE_PROVIDER:-}" "${OPENCODE_MODEL:-}" || rc=$?
 
-    # Fallback: exhausted retryable failures (rc=2) or an explicit missing model
-    # (rc=3), and only to the caller-configured model. Terminal failures (rc=1)
-    # bypass fallback because switching providers won't fix a malformed prompt/auth.
+    # Fallback: exhausted retryable failures (rc=2), explicit missing model or
+    # eligible context overflow (rc=3), only to the caller-configured model.
+    # Terminal failures (rc=1) bypass fallback: switching cannot fix prompt/auth.
     if { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ -n "${FALLBACK_OPENCODE_PROVIDER:-}" ] && [ -n "${FALLBACK_OPENCODE_MODEL:-}" ]; then
-      echo "::warning::Primary OpenCode model exhausted retries or is unavailable. Falling back to ${FALLBACK_OPENCODE_PROVIDER}/${FALLBACK_OPENCODE_MODEL}."
+      echo "::warning::Primary OpenCode model exhausted retries or cannot handle this request. Falling back to ${FALLBACK_OPENCODE_PROVIDER}/${FALLBACK_OPENCODE_MODEL}."
       rc=0
       run_opencode "$prompt_with_replacements" "${FALLBACK_OPENCODE_PROVIDER}" "${FALLBACK_OPENCODE_MODEL}" || rc=$?
     fi

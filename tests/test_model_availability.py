@@ -14,7 +14,7 @@ PRIVATE = "PRIVATE_MODEL_ERROR_SENTINEL"
 
 
 class ModelAvailabilityTests(unittest.TestCase):
-    def run_validation(self, error, *, fallback=True, fallback_error=None, verdict="PASS", legacy_cleanup=False):
+    def run_validation(self, error, *, fallback=True, fallback_error=None, verdict="PASS", legacy_cleanup=False, max_retries=0):
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
             for args in (
@@ -74,7 +74,7 @@ for event in [
                 "USABLE_REQUIRED_GROUNDING_FILE": str(temp / "grounding"),
                 "GROUNDING_PREFETCH_FAILED": "false", "REPORT_VISIBILITY": "metadata-only",
                 "VALIDATION_REPORT_PATH": str(report), "GITHUB_OUTPUT": str(output),
-                "MAX_RETRIES": "0", "VALIDATION_TIMEOUT_MINUTES": "1",
+                "MAX_RETRIES": str(max_retries), "VALIDATION_TIMEOUT_MINUTES": "1",
                 "TEST_CALLS": str(calls), "TEST_PRIMARY_ERROR": json.dumps(error),
                 "TEST_PROMPT_CAPTURE": str(temp / "captured-prompt"),
                 "TEST_FALLBACK_ERROR": json.dumps(fallback_error),
@@ -115,6 +115,8 @@ for event in [
             {"name": "APIError", "data": {"statusCode": 401, "isRetryable": False, "message": PRIVATE}},
             {"name": "APIError", "data": {"statusCode": 402, "isRetryable": False, "message": PRIVATE}},
             {"name": "UnknownError", "data": {"message": PRIVATE}},
+            {"name": "ContextOverflowError", "data": {"isRetryable": False, "message": PRIVATE}},
+            {"name": "ContextOverflowError", "data": {"message": PRIVATE}},
             {"name": "ProviderModelNotFoundError", "data": {"statusCode": 403, "isRetryable": False, "message": PRIVATE}},
             {"name": "ProviderModelNotFoundError", "data": {"code": "invalid_api_key", "isRetryable": False, "message": PRIVATE}},
         ):
@@ -128,6 +130,25 @@ for event in [
         result, calls, outputs = self.run_validation({"name": "ProviderModelNotFoundError"}, fallback=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(calls, ["openrouter/openai/primary"])
+        self.assertIn("validation_status=error", outputs)
+
+    def test_context_without_configured_fallback_preserves_retry_limit(self):
+        result, calls, outputs = self.run_validation(
+            {"name": "ContextOverflowError", "data": {"isRetryable": True, "message": PRIVATE}},
+            fallback=False, max_retries=1,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(calls, ["openrouter/openai/primary"] * 2)
+        self.assertIn("validation_status=error", outputs)
+
+    def test_context_on_fallback_preserves_its_retry_limit(self):
+        result, calls, outputs = self.run_validation(
+            {"name": "ProviderModelNotFoundError"},
+            fallback_error={"name": "ContextOverflowError", "data": {"isRetryable": True, "message": PRIVATE}},
+            max_retries=1,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(calls, ["openrouter/openai/primary"] + ["openrouter/anthropic/fallback"] * 2)
         self.assertIn("validation_status=error", outputs)
 
     def test_both_models_missing_fails_after_one_fallback(self):
