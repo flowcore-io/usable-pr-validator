@@ -686,7 +686,9 @@ export ACTION_PATH={ROOT!s}
 export VALIDATE_SH_LIBRARY_ONLY=true
 export PATH={temp!s}:$PATH
 export MAX_RETRIES=5
-export VALIDATION_DEADLINE_EPOCH=$(( $(date +%s) + 1 ))
+export VALIDATION_DEADLINE_EPOCH=1
+# Keep one full second until the fake provider starts, independent of clock rollover.
+date() {{ if [ -f {counter!s} ]; then echo 2; else echo 0; fi; }}
 source {ROOT / "scripts" / "validate.sh"}
 rc=0
 run_opencode {prompt!s} openrouter openai/example || rc=$?
