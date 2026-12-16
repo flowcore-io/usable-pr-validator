@@ -850,6 +850,9 @@ A failed read of an approved file must be followed by a successful, nonempty rea
 of that same file before the final report can be accepted. Correcting an invalid
 line offset does not invalidate the whole review; unresolved reads, unapproved
 paths, pending tools, permission requests and grounding failures still block it.
+A denied attempt at a nonexistent candidate path inside the snapshot supplies no
+evidence and does not invalidate later approved reads. Existing unapproved paths,
+successful unapproved reads and paths outside the snapshot remain rejected.
 Transcript failures distinguish identity, message ordering, final-object shape,
 tool approval and path approval. Incomplete grounding logs only missing/failed
 counts, an invalid-input flag and allowlisted reader error codes, never UUIDs or content.

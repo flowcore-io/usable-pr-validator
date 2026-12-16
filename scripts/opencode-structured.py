@@ -105,6 +105,10 @@ def checked(messages, session, provider, model, files, eligible, root=None):
             if call["tool"] == "read":
                 state = call["state"]
                 path = (root / state["input"]["filePath"]).resolve().relative_to(root)
+                # A missing candidate path supplies no evidence and exposes no snapshot content.
+                if (state["status"] == "error" and str(path) not in files
+                        and not (root / path).exists() and not state.get("output")):
+                    continue
                 require(str(path) in files, "structured_path_unapproved")
                 if state["status"] == "error":
                     failed_reads.add(path)

@@ -42,7 +42,10 @@ class Fixture(BaseHTTPRequestHandler):
             name = "read" if read else "StructuredOutput"
             args = {"filePath": self.server.target} if read else {"report": self.server.report}
             if recover and read and tool_replies == 0:
-                args["offset"] = 10000
+                if recover == "missing":
+                    args["filePath"] = "does-not-exist.txt"
+                else:
+                    args["offset"] = 10000
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -152,19 +155,20 @@ def probe(server):
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
         print(model, "verified read, schema and FAIL/0")
-        replies.clear()
-        server.recover_read = True
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
-            assert result == REPORT and parse(result)["status"] == "failed"
-            recovered = json.loads(replies[-1])
-            assert len(recovered) == 2
-            assert "10000" in str(recovered[0]) and "SYNTHETIC_READ_CANARY" not in str(recovered[0])
-            assert "SYNTHETIC_READ_CANARY" in str(recovered[1])
-        finally:
-            server.recover_read = False
-        print(model, "verified recovery from an out-of-range read without changing FAIL/0")
+        for recovery in ("offset", "missing"):
+            replies.clear()
+            server.recover_read = recovery
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+                assert result == REPORT and parse(result)["status"] == "failed"
+                recovered = json.loads(replies[-1])
+                assert len(recovered) == 2
+                assert ("10000" if recovery == "offset" else "prevents you from using this specific tool call") in str(recovered[0]) and "SYNTHETIC_READ_CANARY" not in str(recovered[0]), repr(recovered[0])
+                assert "SYNTHETIC_READ_CANARY" in str(recovered[1])
+            finally:
+                server.recover_read = False
+            print(model, "verified", recovery, "read recovery without changing FAIL/0")
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()

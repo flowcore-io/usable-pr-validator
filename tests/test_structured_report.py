@@ -57,13 +57,38 @@ class StructuredTests(unittest.TestCase):
             elif recovery == "none":
                 messages.pop(2)
             elif recovery == "unapproved":
-                failed["parts"][0]["state"]["input"]["filePath"] = "private.txt"
+                failed["parts"][0]["state"]["input"]["filePath"] = "../private.txt"
             with self.subTest(recovery=recovery):
                 if recovery == "same":
                     self.assertEqual(evaluate(messages)["status"], "failed")
                 else:
                     with self.assertRaises(ValueError):
                         DRIVER["checked"](messages, "s", "p", "m", {"sample.txt", "other.txt"}, {"sample.txt"})
+
+    def test_missing_candidate_is_not_evidence_or_an_approved_read(self):
+        for case in ("recovered", "only-missing", "existing", "completed", "output"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                messages = fixture()
+                failed = deepcopy(messages[1])
+                failed["info"]["id"] = "missing"
+                failed["parts"][0].update(id="missing_tool", messageID="missing")
+                state = {"status": "error", "input": {"filePath": "missing.txt"}, "error": CANARY}
+                failed["parts"][0]["state"] = state
+                messages.insert(1, failed)
+                if case == "only-missing":
+                    messages.pop(2)
+                elif case == "existing":
+                    Path(tmp, "missing.txt").write_text(CANARY)
+                elif case == "completed":
+                    state.update(status="completed", output="1: " + CANARY)
+                elif case == "output":
+                    state["output"] = CANARY
+                check = lambda: DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"}, Path(tmp))
+                if case == "recovered":
+                    self.assertEqual(check(), REPORT)
+                else:
+                    with self.assertRaises(ValueError):
+                        check()
 
     def test_rejection_codes_are_content_free_and_non_retryable(self):
         summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))
