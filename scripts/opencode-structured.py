@@ -105,9 +105,9 @@ def checked(messages, session, provider, model, files, eligible, root=None):
             if call["tool"] == "read":
                 state = call["state"]
                 path = (root / state["input"]["filePath"]).resolve().relative_to(root)
-                # A missing candidate path supplies no evidence and exposes no snapshot content.
+                # Denied navigation attempts supply no evidence or snapshot content.
                 if (state["status"] == "error" and str(path) not in files
-                        and not (root / path).exists() and not state.get("output")):
+                        and (not (root / path).exists() or (root / path).is_dir()) and not state.get("output")):
                     continue
                 if str(path) not in files:
                     kind = "directory" if (root / path).is_dir() else "file" if (root / path).exists() else "missing"

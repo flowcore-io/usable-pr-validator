@@ -44,6 +44,8 @@ class Fixture(BaseHTTPRequestHandler):
             if recover and read and tool_replies == 0:
                 if recover == "missing":
                     args["filePath"] = "does-not-exist.txt"
+                elif recover == "directory":
+                    args["filePath"] = "apps/web/src/app/services"
                 else:
                     args["offset"] = 10000
             if read and self.server.target == "fragment":
@@ -155,7 +157,7 @@ def probe(server):
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
         print(model, "verified read, schema and FAIL/0")
-        for recovery in ("offset", "missing"):
+        for recovery in ("offset", "missing", "directory"):
             replies.clear()
             server.recover_read = recovery
             try:

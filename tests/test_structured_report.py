@@ -66,7 +66,8 @@ class StructuredTests(unittest.TestCase):
                         DRIVER["checked"](messages, "s", "p", "m", {"sample.txt", "other.txt"}, {"sample.txt"})
 
     def test_missing_candidate_is_not_evidence_or_an_approved_read(self):
-        for case in ("recovered", "only-missing", "existing", "completed", "output"):
+        for case in ("recovered", "only-missing", "existing", "completed", "output",
+                     "directory", "directory-only", "directory-output", "directory-completed"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 messages = fixture()
                 failed = deepcopy(messages[1])
@@ -75,6 +76,14 @@ class StructuredTests(unittest.TestCase):
                 state = {"status": "error", "input": {"filePath": "missing.txt"}, "error": CANARY}
                 failed["parts"][0]["state"] = state
                 messages.insert(1, failed)
+                if case.startswith("directory"):
+                    Path(tmp, "missing.txt").mkdir()
+                    if case == "directory-only":
+                        messages.pop(2)
+                    elif case == "directory-output":
+                        state["output"] = CANARY
+                    elif case == "directory-completed":
+                        state.update(status="completed", output="1: " + CANARY)
                 if case == "only-missing":
                     messages.pop(2)
                 elif case == "existing":
@@ -84,7 +93,7 @@ class StructuredTests(unittest.TestCase):
                 elif case == "output":
                     state["output"] = CANARY
                 check = lambda: DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"}, Path(tmp))
-                if case == "recovered":
+                if case in ("recovered", "directory"):
                     self.assertEqual(check(), REPORT)
                 else:
                     with self.assertRaises(ValueError):
