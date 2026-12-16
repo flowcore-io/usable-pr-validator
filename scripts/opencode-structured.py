@@ -277,10 +277,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def run(config, provider, model, prompt, scratch):
+def run(config, provider, model, prompt, scratch, diagnostic=None):
+    diagnostic = {} if diagnostic is None else diagnostic
+    diagnostic["phase"] = "checkout"
     head, tree, files, eligible = checkout()
     # OpenCode normalizes separators in permissions; never expose worktree aliases.
     review = scratch / "repository"
+    diagnostic["phase"] = "snapshot"
     review.mkdir()
     subprocess.run(["git", "init", "-q", str(review)], check=True)
     for name in sorted(files):
@@ -289,6 +292,7 @@ def run(config, provider, model, prompt, scratch):
         target.write_bytes(subprocess.check_output(["git", "show", head + ":" + name]))
     # The compatibility job needs the real tool schemas but no workspace data.
     # OpenCode advertises "ask" tools and blocks before invoking them.
+    diagnostic["phase"] = "configuration"
     catalog_only = os.environ.get("OPENCODE_CATALOG_ONLY") == "true"
     config.pop("tools", None)
     config.update(model=provider + "/" + model, small_model=provider + "/" + model,
@@ -318,6 +322,7 @@ def run(config, provider, model, prompt, scratch):
     env["OPENCODE_SERVER_PASSWORD"] = secrets.token_urlsafe(40)
     auth = base64.b64encode(("opencode:" + env["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    diagnostic["phase"] = "startup"
     server = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", "0"],
                               cwd=review, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
@@ -328,6 +333,7 @@ def run(config, provider, model, prompt, scratch):
             return opener.open(urllib.request.Request(url + path, data=data, headers={
                 "Authorization": "Basic " + auth, "Content-Type": "application/json"}))
 
+        diagnostic["phase"] = "session"
         with request("/session", {}) as response:
             session = json.load(response)["id"]
         require(re.fullmatch("ses_[a-zA-Z0-9]+", session))
@@ -350,13 +356,18 @@ or a Grounding Status section; the action supplies grounding status."""
         body = {"model": {"providerID": provider, "modelID": model}, "format": FORMAT,
                 "parts": [{"type": "text", "text": prompt}]}
         if catalog_only:
+            diagnostic["phase"] = "catalog"
             with request("/mcp") as response:
                 statuses = json.load(response)
                 require(all(statuses[name]["status"] == "connected" for name in ("usable", "grounding")))
+        diagnostic["phase"] = "stream"
         with request("/event") as stream:
+            diagnostic["phase"] = "submit"
             with request("/session/" + session + "/prompt_async", body) as response:
                 require(response.status == 204)
+            diagnostic["phase"] = "stream"
             messages = collect(stream, session)
+        diagnostic["phase"] = "verify"
         report = checked(messages, session, provider, model, files, eligible, review)
         if catalog_only:
             # Require independent evidence of both names in the provider's
@@ -366,20 +377,25 @@ or a Grounding Status section; the action supplies grounding status."""
                         for part in message["parts"] if part["type"] == "tool"))
         return report
     finally:
-        server.terminate()
         try:
-            server.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
-        server.stdout.close()
+            server.terminate()
+            try:
+                server.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+            server.stdout.close()
+        except Exception:
+            diagnostic["phase"] = "cleanup"
+            raise
 
 
 def main():
+    diagnostic = {"phase": "input"}
     try:
         with tempfile.TemporaryDirectory(dir=sys.argv[3]) as directory:
             report = run(json.loads(Path("/tmp/opencode.json").read_text()), sys.argv[1], sys.argv[2],
-                         sys.stdin.read(), Path(directory))
+                         sys.stdin.read(), Path(directory), diagnostic)
         sys.stdout.write(report)
         return 0
     except ProviderFailure as exc:
@@ -393,10 +409,18 @@ def main():
         error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
     except EvidenceFailure as exc:
         error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": exc.args[0]}}
-    except Exception:
+    except Exception as exc:
         # Checkout, permissions, integrity and local configuration errors
         # cannot be repaired by switching to the fallback model.
         error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": "structured_local_failure"}}
+        error["data"]["localPhase"] = diagnostic["phase"]
+        error["data"]["localKind"] = {
+            "KeyError": "key", "AttributeError": "attribute", "TypeError": "type",
+            "ValueError": "value", "JSONDecodeError": "json", "RecursionError": "recursion",
+            "HTTPError": "http", "URLError": "transport", "IncompleteRead": "transport",
+            "ConnectionResetError": "transport", "TimeoutError": "timeout", "OSError": "io",
+            "PermissionError": "io", "FileNotFoundError": "io", "CalledProcessError": "subprocess",
+        }.get(type(exc).__name__, "other")
     print(json.dumps({"type": "error", "error": error}))
     return 1
 

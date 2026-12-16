@@ -363,8 +363,10 @@ class StructuredTests(unittest.TestCase):
                         return popen(args, **kwargs)
                     raise OSError("stop before server")
                 with patch.object(subprocess, "Popen", side_effect=launch) as server:
+                    diagnostic = {}
                     with self.assertRaisesRegex(OSError, "stop before server"):
-                        DRIVER["run"]({"mcp": {}}, "p", "m", "fixture", scratch)
+                        DRIVER["run"]({"mcp": {}}, "p", "m", "fixture", scratch, diagnostic)
+                self.assertEqual(diagnostic, {"phase": "startup"})
                 snapshot = scratch / "repository"
                 self.assertEqual(server.call_args.kwargs["cwd"], snapshot)
                 copied = {str(path.relative_to(snapshot)) for path in snapshot.rglob("*")
@@ -399,6 +401,48 @@ class StructuredTests(unittest.TestCase):
                 self.assertEqual(main(), 1)
                 self.assertNotIn(CANARY, output.getvalue())
                 self.assertIs(json.loads(output.getvalue())["error"]["data"]["isRetryable"], retry)
+
+    def test_local_failure_diagnostics_keep_private_shapes_and_messages_terminal(self):
+        main = DRIVER["main"]
+        summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
+        for failure, kind in [(KeyError(CANARY), "key"), (OSError(CANARY), "io"),
+                              (json.JSONDecodeError(CANARY, CANARY, 0), "json"),
+                              (RuntimeError(CANARY), "other")]:
+            def fail(*args):
+                args[-1]["phase"] = "verify"
+                raise failure
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(sys, "argv", ["test", "p", "m", tmp]), \
+                    patch.object(sys, "stdin", io.StringIO(CANARY)), \
+                    patch.object(sys, "stdout", io.StringIO()) as output, \
+                    patch.object(sys, "stderr", io.StringIO()) as errors, \
+                    patch.object(Path, "read_text", return_value="{}"), \
+                    patch.dict(main.__globals__, run=fail):
+                self.assertEqual(main(), 1)
+                self.assertEqual(errors.getvalue(), "")
+                self.assertNotIn(CANARY, output.getvalue())
+                metadata = summarize("opencode", output.getvalue(), "")
+                self.assertEqual(metadata["error_codes"], ["structured_local_failure"])
+                self.assertEqual(metadata["local_failure_phases"], ["verify"])
+                self.assertEqual(metadata["local_failure_kinds"], [kind])
+                self.assertFalse(metadata["retryable"])
+                self.assertNotIn(CANARY, json.dumps(metadata))
+
+    def test_local_failure_diagnostic_labels_are_allowlisted_at_publication(self):
+        summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
+        for value in (CANARY, {CANARY: CANARY}, [CANARY], 42):
+            for code in ("structured_local_failure", "rate_limit_exceeded"):
+                event = {"type": "error", "error": {"name": "StructuredOutputError", "data": {
+                    "code": code, "isRetryable": False, "localPhase": value, "localKind": value}}}
+                metadata = summarize("opencode", json.dumps(event), CANARY)
+                self.assertNotIn(CANARY, json.dumps(metadata))
+                if code == "structured_local_failure":
+                    self.assertEqual(metadata["local_failure_phases"], ["unknown"])
+                    self.assertEqual(metadata["local_failure_kinds"], ["unknown"])
+                else:
+                    self.assertNotIn("local_failure_phases", metadata)
+                    self.assertNotIn("local_failure_kinds", metadata)
+                self.assertFalse(metadata["retryable"])
 
     def test_structured_shell_policy(self):
         for case in ("fallback", "context", "context-unknown", "context-grounding", "terminal", "pending", "malformed", "bad-pass", "deadline"):

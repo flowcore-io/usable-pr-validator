@@ -853,6 +853,9 @@ Structured reviews also emit fixed `structured_*` error codes for incomplete too
 competing verdict prose, missing read/final evidence, invalid verdict fields,
 permission requests, other evidence failures, or local failures. These codes
 contain no rejected content and do not change retry or acceptance policy.
+Unexpected local failures also expose allowlisted phase and exception-category
+labels, never exception messages, field names, paths or response bodies. They remain
+terminal; the labels identify the last operation attempted, not a proven root cause.
 
 A failed read of an approved file must be followed by a successful, nonempty read
 of that same file before the final report can be accepted. Correcting an invalid

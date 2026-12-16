@@ -146,6 +146,8 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
     malformed_lines = 0
     error_events = 0
     categories: set[str] = set()
+    local_phases: set[str] = set()
+    local_kinds: set[str] = set()
 
     for line in stdout_text.splitlines():
         if not line.strip():
@@ -181,6 +183,16 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         code = _direct_code(error, data)
         if code is not None:
             codes.add(code)
+        if code == "structured_local_failure":
+            for field, allowed, values in (
+                ("localPhase", {"input", "checkout", "snapshot", "configuration", "startup", "session",
+                                "catalog", "stream", "submit", "verify", "cleanup"}, local_phases),
+                ("localKind", {"key", "attribute", "type", "value", "json", "recursion", "http",
+                               "transport", "timeout", "io", "subprocess", "other"}, local_kinds),
+            ):
+                value = data.get(field)
+                if value is not None:
+                    values.add(value if isinstance(value, str) and value in allowed else "unknown")
 
     if any(retryable_values):
         retryable: bool | None = True
@@ -200,7 +212,7 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         missing_fields.append("status_code")
 
     safe_provider = provider if provider in {"opencode", "gemini"} else "unknown"
-    return {
+    metadata = {
         "provider": safe_provider,
         "structured_error_events": error_events,
         "malformed_output_lines": malformed_lines,
@@ -213,6 +225,9 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         "stderr_present": bool(stderr_text),
         "failure_categories": sorted(categories),
     }
+    if local_phases or local_kinds:
+        metadata.update(local_failure_phases=sorted(local_phases), local_failure_kinds=sorted(local_kinds))
+    return metadata
 
 
 def main(argv: list[str] | None = None) -> int:
