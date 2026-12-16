@@ -68,6 +68,7 @@ def checked(messages, session, provider, model, files, eligible, root=None):
     require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns)
     require(len({message["info"]["id"] for message in messages}) == len(messages))
     inspected = False
+    failed_reads = set()
     for turn in turns:
         info, parts = turn["info"], turn["parts"]
         require(info["sessionID"] == session and info["parentID"] == user["info"]["id"]
@@ -78,7 +79,8 @@ def checked(messages, session, provider, model, files, eligible, root=None):
         for part in parts:
             require(part["messageID"] == info["id"] and part["sessionID"] == session)
             if part["type"] == "tool":
-                if part["state"]["status"] != "completed":
+                if (part["state"]["status"] != "completed" and
+                        not (part["tool"] == "read" and part["state"]["status"] == "error")):
                     kind = ("read" if part["tool"] == "read" else "discovery" if part["tool"] in DISCOVERY
                             else "report" if part["tool"] == "StructuredOutput" else "other")
                     code = "structured_" + kind + "_error" if part["state"]["status"] == "error" else "structured_tool_incomplete"
@@ -87,6 +89,7 @@ def checked(messages, session, provider, model, files, eligible, root=None):
             if part["type"] == "text":
                 require(not COMPETING.search(part["text"]), "structured_competing_prose")
         if turn is turns[-1]:
+            require(not failed_reads, "structured_read_error")
             if "structured" not in info and not calls:
                 raise IncompleteReport()
             obj = info["structured"]
@@ -103,8 +106,12 @@ def checked(messages, session, provider, model, files, eligible, root=None):
                 state = call["state"]
                 path = (root / state["input"]["filePath"]).resolve().relative_to(root)
                 require(str(path) in files)
-                if str(path) in eligible and re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
-                    inspected = True
+                if state["status"] == "error":
+                    failed_reads.add(path)
+                elif re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
+                    failed_reads.discard(path)
+                    if str(path) in eligible:
+                        inspected = True
 
 
 class ProviderFailure(Exception):

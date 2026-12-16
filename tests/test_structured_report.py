@@ -42,6 +42,29 @@ def evaluate(messages):
 
 
 class StructuredTests(unittest.TestCase):
+    def test_failed_read_requires_later_nonempty_read_of_same_approved_file(self):
+        for recovery in ("same", "empty", "other", "none", "unapproved"):
+            messages = fixture()
+            failed = deepcopy(messages[1])
+            failed["info"]["id"] = "failed"
+            failed["parts"][0].update(id="failed_tool", messageID="failed")
+            failed["parts"][0]["state"] = {"status": "error", "input": {"filePath": "sample.txt"}, "error": CANARY}
+            messages.insert(1, failed)
+            if recovery == "empty":
+                messages[2]["parts"][0]["state"]["output"] = ""
+            elif recovery == "other":
+                messages[2]["parts"][0]["state"]["input"]["filePath"] = "other.txt"
+            elif recovery == "none":
+                messages.pop(2)
+            elif recovery == "unapproved":
+                failed["parts"][0]["state"]["input"]["filePath"] = "private.txt"
+            with self.subTest(recovery=recovery):
+                if recovery == "same":
+                    self.assertEqual(evaluate(messages)["status"], "failed")
+                else:
+                    with self.assertRaises(ValueError):
+                        DRIVER["checked"](messages, "s", "p", "m", {"sample.txt", "other.txt"}, {"sample.txt"})
+
     def test_rejection_codes_are_content_free_and_non_retryable(self):
         summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))
         cases = []

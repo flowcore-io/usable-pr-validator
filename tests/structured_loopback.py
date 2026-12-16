@@ -36,9 +36,13 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if tools:
             seen.append((body["model"], tools, body.get("tool_choice")))
-            read = not any(m["role"] == "tool" for m in body["messages"])
+            tool_replies = sum(m["role"] == "tool" for m in body["messages"])
+            recover = getattr(self.server, "recover_read", False)
+            read = tool_replies < (2 if recover else 1)
             name = "read" if read else "StructuredOutput"
             args = {"filePath": self.server.target} if read else {"report": self.server.report}
+            if recover and read and tool_replies == 0:
+                args["offset"] = 10000
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -47,7 +51,7 @@ class Fixture(BaseHTTPRequestHandler):
                 assert "Use Usable search for discovery" not in json.dumps(body["messages"])
             if not read:
                 replies.append(json.dumps([m["content"] for m in body["messages"] if m["role"] == "tool"]))
-            message["tool_calls"] = [{"index": 0, "id": "call_" + name, "type": "function",
+            message["tool_calls"] = [{"index": 0, "id": "call_" + name + str(tool_replies), "type": "function",
                                       "function": {"name": name, "arguments": json.dumps(args)}}]
         reason = "tool_calls" if tools else "stop"
         fields = dict(id="chatcmpl-fixture", model=body["model"], created=1800000000)
@@ -148,6 +152,19 @@ def probe(server):
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
         print(model, "verified read, schema and FAIL/0")
+        replies.clear()
+        server.recover_read = True
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+            assert result == REPORT and parse(result)["status"] == "failed"
+            recovered = json.loads(replies[-1])
+            assert len(recovered) == 2
+            assert "10000" in str(recovered[0]) and "SYNTHETIC_READ_CANARY" not in str(recovered[0])
+            assert "SYNTHETIC_READ_CANARY" in str(recovered[1])
+        finally:
+            server.recover_read = False
+        print(model, "verified recovery from an out-of-range read without changing FAIL/0")
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()

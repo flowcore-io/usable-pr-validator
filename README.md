@@ -846,6 +846,11 @@ competing verdict prose, missing read/final evidence, invalid verdict fields,
 permission requests, other evidence failures, or local failures. These codes
 contain no rejected content and do not change retry or acceptance policy.
 
+A failed read of an approved file must be followed by a successful, nonempty read
+of that same file before the final report can be accepted. Correcting an invalid
+line offset does not invalidate the whole review; unresolved reads, unapproved
+paths, pending tools, permission requests and grounding failures still block it.
+
 Messages, response bodies, response headers, URLs, tool output, and transcript
 text are never included. Use the safe metadata to distinguish authentication,
 rate-limit/server, context-window, model/configuration, and unknown failures.
