@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.2](https://github.com/flowcore-io/usable-pr-validator/compare/v2.3.1...v2.3.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* accept verified recovery of approved file reads ([7b69425](https://github.com/flowcore-io/usable-pr-validator/commit/7b694254d2dcf9253473cecb9e3587c6fcdd1ff0))
+* allow literal bracket paths in structured reviews ([d460864](https://github.com/flowcore-io/usable-pr-validator/commit/d46086448b307eb878e9122d1424a24b61d7e5bc))
+* clarify the verified report field contract ([9d9f579](https://github.com/flowcore-io/usable-pr-validator/commit/9d9f579c09d574088ff1bcde3088c089641f5a0c))
+* classify grounding denials without exposing private context ([4bec074](https://github.com/flowcore-io/usable-pr-validator/commit/4bec0746b8779800191e111cd51a622c2213cb4e))
+* classify private local verifier failures with safe labels ([da7ac1f](https://github.com/flowcore-io/usable-pr-validator/commit/da7ac1fe15ea02ce6a9a988a51fb233611372b48))
+* classify rejected tool states without content ([d54d475](https://github.com/flowcore-io/usable-pr-validator/commit/d54d47533d0ee4596d82b96170fe75dc5ffbeb1d))
+* classify strict report field failures without private text ([1cc2c9c](https://github.com/flowcore-io/usable-pr-validator/commit/1cc2c9cfdbfbfb00d9f0ace64f334221fefc09fe))
+* distinguish content-free structured rejection reasons ([11bd813](https://github.com/flowcore-io/usable-pr-validator/commit/11bd8132648d3d92cb8bd5db02181dde0595c573))
+* distinguish rejected path kinds without path disclosure ([2c17def](https://github.com/flowcore-io/usable-pr-validator/commit/2c17def97e35914bad84152502f0b1f0b2451194))
+* distinguish text references in grounding diagnostics ([b5b02b8](https://github.com/flowcore-io/usable-pr-validator/commit/b5b02b8e7df4c71e05e0b588eafe7e52f4858ef6))
+* exclude denied directory navigation from read evidence ([c0b14f0](https://github.com/flowcore-io/usable-pr-validator/commit/c0b14f0fe95ec3e7ffc5cbf271f2aeb892319048))
+* exclude denied missing-path attempts from read evidence ([ec9942a](https://github.com/flowcore-io/usable-pr-validator/commit/ec9942a3e8c4e730bdcc44aadad26f98301310ca))
+* identify evidence and grounding rejection boundaries ([1f16b94](https://github.com/flowcore-io/usable-pr-validator/commit/1f16b94811e38d6787bd3119b8862bd1ebd340c5))
+* isolate structured reads from untracked worktree files ([a41ba0c](https://github.com/flowcore-io/usable-pr-validator/commit/a41ba0c57550f01bfebdd039487d744202ba30c1))
+* preserve workspace routing for deterministic fragment reads ([5767911](https://github.com/flowcore-io/usable-pr-validator/commit/5767911b0d2fac399a867fcd58570a8397a21ccc))
+* trace denied grounding reads across private review context ([3798a01](https://github.com/flowcore-io/usable-pr-validator/commit/3798a012a7494e94d6bb1f87607bae07d4471927))
+* use configured fallback after eligible context overflow ([5b813cc](https://github.com/flowcore-io/usable-pr-validator/commit/5b813cc5edfce4cd2b1bb38d0a8bc4be21e8a66b))
+* verify structured OpenCode reports and restrict review tools ([a2638a6](https://github.com/flowcore-io/usable-pr-validator/commit/a2638a6def04de252a2cb79f6a4b50c862fda1c9))
+* verify structured OpenCode reports and restrict review tools ([f4eb98a](https://github.com/flowcore-io/usable-pr-validator/commit/f4eb98a586bf6dc26152f6408dbd0390f3ca30bd))
+
 ## [2.3.1](https://github.com/flowcore-io/usable-pr-validator/compare/v2.3.0...v2.3.1) (2026-12-02)
 
 
