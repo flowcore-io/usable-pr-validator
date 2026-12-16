@@ -664,6 +664,8 @@ run_opencode() {
     # An unresolved grounding attempt is permanent for this invocation.
     # Do not spend another attempt or switch models after ledger damage.
     if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ] && ! grounding_result >/dev/null; then
+      "$SCRIPT_DIR/scripts/check-grounding-ledger.py" --required "$REQUIRED_FRAGMENTS_FILE" \
+        --ledger "$GROUNDING_LEDGER" --diagnostics || true
       echo "::error::Grounding became incomplete during the structured review"
       return 1
     fi

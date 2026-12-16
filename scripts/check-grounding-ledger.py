@@ -9,6 +9,9 @@ import sys
 UUID_PATTERN = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"
 )
+ERROR_CODES = {"invalid_invocation", "validation_error", "local_io_error", "response_too_large",
+               "invalid_content_length", "malformed_json", "redirect_refused", "protocol_error",
+               "network_error", "retry_exhausted"}
 
 
 def _required(path):
@@ -46,7 +49,9 @@ def _records(path):
             raise ValueError("grounding ledger contains an invalid attempt ID")
         if status == "pending" and attempt_id is None:
             raise ValueError("pending grounding record has no attempt ID")
-        records.append({"fragment_id": fragment_id.lower(), "status": status, "attempt_id": attempt_id})
+        error = record.get("error")
+        safe_error = error if isinstance(error, str) and (error in ERROR_CODES or re.fullmatch(r"http_[1-5][0-9]{2}", error)) else "unknown"
+        records.append({"fragment_id": fragment_id.lower(), "status": status, "attempt_id": attempt_id, "error": safe_error})
     return records
 
 
@@ -88,9 +93,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--required", required=True)
     parser.add_argument("--ledger", required=True)
+    parser.add_argument("--diagnostics", action="store_true")
     args = parser.parse_args(argv)
     try:
         result = evaluate(args.required, args.ledger)
+        if args.diagnostics:
+            records = _records(args.ledger)
+            result = {"status": result["status"], "missing_count": len(result["missing_required"]),
+                      "failed_count": len(result["failed_attempts"]),
+                      "invalid_input": "invalid-input" in result["failed_attempts"],
+                      "error_codes": sorted({r["error"] for r in records if r["status"] == "failed"})}
     except (OSError, ValueError) as exc:
         print(f"Invalid grounding ledger: {exc}", file=sys.stderr)
         return 2

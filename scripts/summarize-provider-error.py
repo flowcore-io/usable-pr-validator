@@ -23,6 +23,15 @@ ALLOWED_ERROR_NAMES = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "structured_user_identity",
+    "structured_duplicate_message",
+    "structured_turn_identity",
+    "structured_part_identity",
+    "structured_final_object",
+    "structured_nonfinal_turn",
+    "structured_tool_unapproved",
+    "structured_path_unapproved",
+    "structured_event_set",
     "structured_evidence_invalid",
     "structured_tool_incomplete",
     "structured_read_error",

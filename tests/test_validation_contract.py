@@ -22,6 +22,22 @@ def load(name, filename):
 
 
 class ValidationContractTests(unittest.TestCase):
+    def test_grounding_diagnostics_exclude_identifiers_and_error_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            required, ledger = Path(tmp) / "required", Path(tmp) / "ledger"
+            private_id = "11111111-1111-4111-8111-111111111111"
+            required.write_text(private_id + "\n")
+            ledger.write_text(json.dumps({"fragment_id": private_id, "status": "failed", "error": "PRIVATE_CANARY"}) + "\n" +
+                              json.dumps({"fragment_id": "invalid-input", "status": "failed", "error": "invalid_invocation"}) + "\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = self.ledger.main(["--required", str(required), "--ledger", str(ledger), "--diagnostics"])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output.getvalue()), {"status": "incomplete", "missing_count": 1,
+                             "failed_count": 2, "invalid_input": True, "error_codes": ["invalid_invocation", "unknown"]})
+            self.assertNotIn(private_id, output.getvalue())
+            self.assertNotIn("PRIVATE_CANARY", output.getvalue())
+
     @classmethod
     def setUpClass(cls):
         cls.parser = load("report_parser", "parse-validation-report.py")

@@ -65,8 +65,8 @@ def checkout():
 def checked(messages, session, provider, model, files, eligible, root=None):
     root = (root or Path.cwd()).resolve()
     user, *turns = messages
-    require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns)
-    require(len({message["info"]["id"] for message in messages}) == len(messages))
+    require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns, "structured_user_identity")
+    require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
     inspected = False
     failed_reads = set()
     for turn in turns:
@@ -74,10 +74,10 @@ def checked(messages, session, provider, model, files, eligible, root=None):
         require(info["sessionID"] == session and info["parentID"] == user["info"]["id"]
                 and info["role"] == "assistant" and not info.get("error")
                 and info["providerID"] == provider and info["modelID"] == model
-                and info["time"]["completed"] and info["finish"] in ("stop", "tool-calls"))
+                and info["time"]["completed"] and info["finish"] in ("stop", "tool-calls"), "structured_turn_identity")
         calls = []
         for part in parts:
-            require(part["messageID"] == info["id"] and part["sessionID"] == session)
+            require(part["messageID"] == info["id"] and part["sessionID"] == session, "structured_part_identity")
             if part["type"] == "tool":
                 if (part["state"]["status"] != "completed" and
                         not (part["tool"] == "read" and part["state"]["status"] == "error")):
@@ -93,19 +93,19 @@ def checked(messages, session, provider, model, files, eligible, root=None):
             if "structured" not in info and not calls:
                 raise IncompleteReport()
             obj = info["structured"]
-            require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str))
+            require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str), "structured_final_object")
             require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                     and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
             require(sorted(fields) == ["critical issues", "status"], "structured_verdict_fields")
             return obj["report"]
-        require("structured" not in info and calls and info["finish"] == "tool-calls")
+        require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
         for call in calls:
-            require(call["tool"] in DISCOVERY or call["tool"] == "read")
+            require(call["tool"] in DISCOVERY or call["tool"] == "read", "structured_tool_unapproved")
             if call["tool"] == "read":
                 state = call["state"]
                 path = (root / state["input"]["filePath"]).resolve().relative_to(root)
-                require(str(path) in files)
+                require(str(path) in files, "structured_path_unapproved")
                 if state["status"] == "error":
                     failed_reads.add(path)
                 elif re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
@@ -144,7 +144,7 @@ def collect(stream, session):
             part = props["part"]
             parts.setdefault(part["messageID"], {})[part["id"]] = part
         elif kind == "session.idle":
-            require(set(parts) == set(messages))
+            require(set(parts) == set(messages), "structured_event_set")
             return [{"info": info, "parts": list(parts[key].values())} for key, info in messages.items()]
     raise IncompleteReport("interrupted session")
 

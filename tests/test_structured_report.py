@@ -68,6 +68,12 @@ class StructuredTests(unittest.TestCase):
     def test_rejection_codes_are_content_free_and_non_retryable(self):
         summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))
         cases = []
+        messages = fixture()
+        messages[1]["parts"][0]["state"]["input"]["filePath"] = CANARY
+        cases.append((messages, "structured_path_unapproved"))
+        messages = fixture()
+        messages[1]["info"]["modelID"] = CANARY
+        cases.append((messages, "structured_turn_identity"))
         for tool, status, code in [("read", "error", "structured_read_error"),
                                    ("grounding_fragment", "error", "structured_discovery_error"),
                                    ("StructuredOutput", "error", "structured_report_error"),
