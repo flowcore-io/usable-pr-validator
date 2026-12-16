@@ -184,6 +184,8 @@ Each attempt starts a password-protected loopback session with fresh state under
 
 Separate narration is never part of the report. A competing verdict, incomplete session, tool error or inconsistent final call fails closed. The exact Markdown field goes through the existing parser, grounding ledger, publication controls and failure gates. A FAIL with no critical findings remains FAIL. No models or fallback settings change. Disable this input to restore the CLI transport.
 
+Report-field failures use fixed diagnostic codes for a missing or duplicate Status/Critical Issues field, or extra Verdict/Outcome fields. This classification exports no report text and preserves the same rejection and retry rules.
+
 When an additional fragment read receives HTTP 403, logs include only fixed denial categories and bounded structured-search provenance classifications, with workspace-match booleans. These describe returned metadata, not proof of the fragment's actual workspace or CI permissions. UUIDs, denial bodies, queries and fragment content remain private. Unrecognized result shapes never count as structured fragment results; every denied read still blocks validation.
 
 The diagnostic fallback distinguishes UUID presence in search text or prefetched grounding text from a structured result ID. These text labels do not establish fragment identity, workspace membership or permission to read it. Scans are bounded; an unmatched ID may be outside the scanned text.

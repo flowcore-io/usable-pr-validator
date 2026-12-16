@@ -214,6 +214,33 @@ class StructuredTests(unittest.TestCase):
                     "status": "passed" if verdict == "PASS" else "failed",
                     "passed": verdict == "PASS", "critical_issues": count})
 
+    def test_verdict_field_subcodes_preserve_the_exact_acceptance_gate(self):
+        from itertools import product
+        summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
+        for counts in product(range(3), repeat=4):
+            report = "# PR Validation Report\n## Validation Outcome\n" + "".join(
+                ("- **" + field + "**: " + value + "\n") * count
+                for field, value, count in zip(("Status", "Critical Issues", "Verdict", "Outcome"),
+                                               ("FAIL", "0", CANARY, CANARY), counts))
+            messages = fixture(report)
+            if counts == (1, 1, 0, 0):
+                self.assertEqual(evaluate(messages)["status"], "failed")
+                continue
+            if counts[0] != 1:
+                code = "structured_verdict_status_" + ("missing" if counts[0] == 0 else "duplicate")
+            elif counts[1] != 1:
+                code = "structured_verdict_critical_" + ("missing" if counts[1] == 0 else "duplicate")
+            else:
+                code = "structured_verdict_fields_extra"
+            with self.subTest(counts=counts), self.assertRaises(DRIVER["EvidenceFailure"]) as caught:
+                evaluate(messages)
+            self.assertEqual(str(caught.exception), code)
+            metadata = summarize("opencode", json.dumps({"type": "error", "error": {
+                "name": "StructuredOutputError", "data": {"code": code, "isRetryable": False}}}), "")
+            self.assertEqual(metadata["error_codes"], [code])
+            self.assertFalse(metadata["retryable"])
+            self.assertNotIn(CANARY, json.dumps(metadata))
+
     def test_bad_report_still_rejected_inside_tool(self):
         for report in ("", "Unexpected intro.\n" + REPORT, REPORT + "\n" + REPORT,
                        REPORT[:-1], REPORT.replace("FAIL", "PASS")[:-1] + "1",

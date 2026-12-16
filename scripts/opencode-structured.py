@@ -98,7 +98,11 @@ def checked(messages, session, provider, model, files, eligible, root=None):
             require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                     and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
-            require(sorted(fields) == ["critical issues", "status"], "structured_verdict_fields")
+            for field, label in (("status", "status"), ("critical issues", "critical")):
+                count = fields.count(field)
+                require(count > 0, "structured_verdict_" + label + "_missing")
+                require(count == 1, "structured_verdict_" + label + "_duplicate")
+            require(len(fields) == 2, "structured_verdict_fields_extra")
             return obj["report"]
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
         for call in calls:
