@@ -42,7 +42,7 @@ def evaluate(messages):
 
 
 class StructuredTests(unittest.TestCase):
-    def test_failed_id_provenance_uses_structured_fields_and_never_content(self):
+    def test_failed_id_provenance_distinguishes_structured_fields_from_text(self):
         from contextlib import redirect_stderr
         identity = "11111111-1111-4111-8111-111111111111"
         workspace = "22222222-2222-4222-8222-222222222222"
@@ -60,9 +60,9 @@ class StructuredTests(unittest.TestCase):
             ({"fragments": [{"fragmentType": {"id": identity}}]},
              {"origin": "metadata_id", "source": "unknown", "workspace_match": None}),
             ({"fragments": [{"summary": identity, "title": CANARY}]},
-             {"origin": "unmatched", "source": "unknown", "workspace_match": None}),
+             {"origin": "search_text", "source": "unknown", "workspace_match": None}),
             ({"id": identity},
-             {"origin": "unmatched", "source": "unknown", "workspace_match": None}),
+             {"origin": "search_text", "source": "unknown", "workspace_match": None}),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "ledger"
@@ -85,6 +85,32 @@ class StructuredTests(unittest.TestCase):
                     DRIVER["discovery_diagnostics"]({"m": {"p": {"tool": "usable_search-memory-fragments", "state": {"output": oversized}}}})
                 self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]),
                                  [{"origin": "unmatched", "source": "unknown", "workspace_match": None}])
+
+    def test_plain_search_and_grounding_text_presence_is_private_and_not_result_evidence(self):
+        from contextlib import redirect_stderr
+        identity = "a03af556-b85c-4073-8383-08ea7b2b3b8d"
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, grounding = Path(tmp) / "ledger", Path(tmp) / "grounding"
+            ledger.write_text(json.dumps({"fragment_id": identity.upper(), "status": "failed", "error": "http_403"}) + "\n")
+            env = {"USABLE_GROUNDING_LEDGER": str(ledger), "USABLE_REQUIRED_GROUNDING_FILE": str(grounding)}
+            with patch.dict(os.environ, env):
+                for case, expected in [("search", "search_text"), ("grounding", "required_grounding_text"),
+                                       ("absent", "unmatched"), ("missing", "unmatched"), ("oversized", "unmatched")]:
+                    grounding.write_text(CANARY + (" " + identity.upper() if case == "grounding" else ""))
+                    if case == "missing":
+                        grounding.unlink()
+                    elif case == "oversized":
+                        grounding.write_text(identity + "x" * (1024 * 1024))
+                    part = {"tool": "usable_search-memory-fragments", "state": {
+                        "output": CANARY + (" ID: " + identity.upper() if case == "search" else "")}}
+                    output = io.StringIO()
+                    with redirect_stderr(output):
+                        DRIVER["discovery_diagnostics"]({"m": {"p": part}})
+                    self.assertEqual(json.loads(output.getvalue().split(": ", 1)[1]),
+                                     [{"origin": expected, "source": "unknown", "workspace_match": None}])
+                    self.assertNotIn(identity, output.getvalue().lower())
+                    self.assertNotIn(CANARY, output.getvalue())
+                    self.assertEqual(json.loads(ledger.read_text())["status"], "failed")
 
     def test_provider_exception_keeps_discovery_diagnostics_and_original_failure(self):
         from contextlib import redirect_stderr

@@ -38,7 +38,8 @@ def discovery_diagnostics(path):
             continue
         for value in values[:100]:
             if (isinstance(value, dict) and set(value) == {"origin", "source", "workspace_match"}
-                    and value["origin"] in ("returned_fragment", "nested_reference", "metadata_id", "unmatched")
+                    and value["origin"] in ("returned_fragment", "nested_reference", "metadata_id",
+                                            "search_text", "required_grounding_text", "unmatched")
                     and value["source"] in ("vector", "graph", "hybrid", "unknown")
                     and (value["workspace_match"] is None or type(value["workspace_match"]) is bool)):
                 if value not in safe:

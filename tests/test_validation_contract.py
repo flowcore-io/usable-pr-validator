@@ -30,8 +30,10 @@ class ValidationContractTests(unittest.TestCase):
             ledger.write_text(json.dumps({"fragment_id": identity, "status": "failed", "error": "http_403",
                                           "denial_reason": "PRIVATE_CANARY"}) + "\n")
             safe = {"origin": "returned_fragment", "source": "graph", "workspace_match": True}
+            references = [{"origin": origin, "source": "unknown", "workspace_match": None}
+                          for origin in ("search_text", "required_grounding_text")]
             stderr.write_text("PRIVATE_CANARY\nGrounding discovery diagnostics: " + json.dumps([
-                safe, dict(safe, source="PRIVATE_CANARY"), dict(safe, workspace_match=identity),
+                safe, *references, dict(safe, source="PRIVATE_CANARY"), dict(safe, workspace_match=identity),
                 dict(safe, private="PRIVATE_CANARY"), None]) + "\n")
             output = io.StringIO()
             with redirect_stdout(output):
@@ -40,7 +42,7 @@ class ValidationContractTests(unittest.TestCase):
             data = json.loads(output.getvalue())
             self.assertEqual(code, 1)
             self.assertEqual(data["denial_reasons"], ["unknown"])
-            self.assertEqual(data["discovery_matches"], [safe])
+            self.assertEqual(data["discovery_matches"], [safe, *references])
             self.assertNotIn("PRIVATE_CANARY", output.getvalue())
             self.assertNotIn(identity, output.getvalue())
 

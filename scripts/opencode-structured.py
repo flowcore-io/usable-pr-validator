@@ -21,6 +21,7 @@ COMPETING = re.compile(r"PR Validation Report|Validation Outcome|Critical Issues
 VERDICT_FIELD = re.compile(r"(?im)^[ \t>#|*+_-]*(?:(?:overall|final|review|validation)[ \t]+)?"
                            r"(status|critical issues|verdict|outcome)[*_ \t]*[:|]")
 DISCOVERY = {"usable_search-memory-fragments", "usable_agentic-search-fragments", "grounding_fragment"}
+UUID_TEXT = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
 
 
 class IncompleteReport(ValueError):
@@ -125,7 +126,7 @@ class ProviderFailure(Exception):
 
 
 def discovery_diagnostics(parts):
-    """Classify failed IDs against structured search fields, never prose occurrences."""
+    """Distinguish structured result IDs from mere presence in bounded private text."""
     path = os.environ.get("USABLE_GROUNDING_LEDGER")
     if not path:
         return
@@ -135,8 +136,9 @@ def discovery_diagnostics(parts):
         if len(ledger) > 1024 * 1024:
             return
         records = [json.loads(line) for line in ledger.splitlines()]
-        failed = {r["fragment_id"] for r in records if r.get("status") == "failed"}
+        failed = {r["fragment_id"].lower() for r in records if r.get("status") == "failed"}
         matches, found = set(), set()
+        search_ids = set()
         budget = 20000
         decode_budget = 4 * 1024 * 1024
 
@@ -145,6 +147,7 @@ def discovery_diagnostics(parts):
             if not isinstance(value, str) or len(value) > min(1024 * 1024, decode_budget):
                 return None
             decode_budget -= len(value)
+            search_ids.update(match.lower() for match in UUID_TEXT.findall(value))
             try:
                 return json.loads(value)
             except (ValueError, RecursionError):
@@ -201,6 +204,21 @@ def discovery_diagnostics(parts):
                 for item in payload.get("content", [])[:20]:
                     if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
                         results(decode(item["text"]))
+        if (failed - found) & search_ids:
+            matches.add(("search_text", "unknown", None))
+            found.update(failed & search_ids)
+        grounding_path = os.environ.get("USABLE_REQUIRED_GROUNDING_FILE")
+        if grounding_path and failed - found:
+            try:
+                with open(grounding_path, "rb") as handle:
+                    grounding = handle.read(1024 * 1024 + 1)
+            except OSError:
+                grounding = b""
+            if len(grounding) <= 1024 * 1024:
+                references = {value.lower() for value in UUID_TEXT.findall(grounding.decode("utf-8", errors="replace"))}
+                if (failed - found) & references:
+                    matches.add(("required_grounding_text", "unknown", None))
+                    found.update(failed & references)
         if failed - found:
             matches.add(("unmatched", "unknown", None))
         if failed:
