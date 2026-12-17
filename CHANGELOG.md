@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.3](https://github.com/flowcore-io/usable-pr-validator/compare/v2.3.2...v2.3.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* diagnose incomplete CLI grounding without private context ([8df6c93](https://github.com/flowcore-io/usable-pr-validator/commit/8df6c9301e36b2ea8fa6c5e259eb0db4fd3759da))
+* diagnose incomplete CLI grounding without private context ([c4180c1](https://github.com/flowcore-io/usable-pr-validator/commit/c4180c159e9a55cd0b6f528408b8ba6aa8d8dc9f))
+
 ## [2.3.2](https://github.com/flowcore-io/usable-pr-validator/compare/v2.3.1...v2.3.2) (2026-12-16)
 
 
