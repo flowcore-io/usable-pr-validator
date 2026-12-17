@@ -14,7 +14,7 @@ PRIVATE = "PRIVATE_MODEL_ERROR_SENTINEL"
 
 
 class ModelAvailabilityTests(unittest.TestCase):
-    def run_validation(self, error, *, fallback=True, fallback_error=None, verdict="PASS", legacy_cleanup=False, max_retries=0):
+    def run_validation(self, error, *, fallback=True, fallback_error=None, verdict="PASS", legacy_cleanup=False, max_retries=0, grounding_error=None):
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
             for args in (
@@ -46,6 +46,13 @@ error = json.loads(os.environ["TEST_PRIMARY_ERROR"] if model.endswith("primary")
 if error:
     print(json.dumps({"type": "error", "error": error}))
     sys.exit(1)
+if os.environ.get("TEST_GROUNDING_ERROR"):
+    from pathlib import Path
+    Path(os.environ["USABLE_GROUNDING_LEDGER"]).write_text(json.dumps({
+        "fragment_id": "11111111-1111-4111-8111-111111111111",
+        "status": "failed", "error": os.environ["TEST_GROUNDING_ERROR"],
+        "denial_reason": "PRIVATE_DIAGNOSTIC_CANARY",
+    }) + "\\n")
 report = os.environ["TEST_REPORT"]
 for event in [
     {"type":"step_start", "part":{"type":"step-start", "messageID":"answer"}},
@@ -81,6 +88,7 @@ for event in [
                 "TEST_REPORT": REPORT.replace("PASS", verdict),
                 "TEST_LEGACY_CLEANUP": "true" if legacy_cleanup else "false",
             })
+            env["TEST_GROUNDING_ERROR"] = grounding_error or ""
             completed = subprocess.run(
                 ["bash", str(ROOT / "scripts/validate.sh")], cwd=temp, env=env,
                 capture_output=True, text=True, timeout=15,
@@ -92,6 +100,21 @@ for event in [
                 self.assertIn("Final Verdict Contract (Action-Owned)", sent)
                 self.assertTrue(sent.rstrip().endswith("Return the report in your final assistant answer."))
             return completed, calls.read_text().splitlines() if calls.exists() else [], output.read_text() if output.exists() else ""
+
+    def test_cli_incomplete_grounding_logs_only_safe_diagnostics_and_stays_failed(self):
+        for error, safe_code in (("http_403", "http_403"),
+                                 ("invalid_invocation", "invalid_invocation"),
+                                 ("PRIVATE_DIAGNOSTIC_CANARY", "unknown")):
+            with self.subTest(error=error):
+                result, calls, outputs = self.run_validation(None, grounding_error=error)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, ["openrouter/openai/primary"])
+                self.assertIn('"error_codes":["' + safe_code + '"]', result.stdout)
+                self.assertIn('"failed_count":1', result.stdout)
+                self.assertIn("grounding_status=incomplete", outputs)
+                self.assertIn("validation_status=error", outputs)
+                self.assertNotIn("11111111-1111-4111-8111-111111111111", result.stdout + result.stderr)
+                self.assertNotIn("PRIVATE_DIAGNOSTIC_CANARY", result.stdout + result.stderr)
 
     def test_nested_legacy_cleanup_cannot_erase_live_transcript(self):
         result, calls, outputs = self.run_validation(None, legacy_cleanup=True)
