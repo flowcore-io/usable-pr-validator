@@ -190,6 +190,8 @@ A primary context overflow already eligible for retry skips further primary atte
 
 When an additional fragment read receives HTTP 403, logs include only fixed denial categories and bounded structured-search provenance classifications, with workspace-match booleans. These describe returned metadata, not proof of the fragment's actual workspace or CI permissions. UUIDs, denial bodies, queries and fragment content remain private. Unrecognized result shapes never count as structured fragment results; every denied read still blocks validation.
 
+The CLI validation path also logs the existing content-free grounding diagnostics before cleanup when additional reads remain unresolved: counts, allowlisted error categories, and supported denial classifications. Fragment IDs, queries, contents, and raw error text are excluded. An incomplete ledger still fails validation; diagnostics do not authorize retrying or accepting the verdict.
+
 The diagnostic fallback distinguishes UUID presence in search text or prefetched grounding text from a structured result ID. These text labels do not establish fragment identity, workspace membership or permission to read it. Scans are bounded; an unmatched ID may be outside the scanned text.
 
 For an offline adapter check, run `python3 tests/structured_loopback.py` with OpenCode 1.18.17 on PATH. The probe uses a temporary Git fixture, synthetic catalog and loopback provider responses. It does not certify hosted provider compatibility.

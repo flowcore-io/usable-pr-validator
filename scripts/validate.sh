@@ -899,6 +899,11 @@ main() {
     exit 1
   fi
   grounding_status=$(json_field "$grounding_json" status)
+  if [ "$grounding_status" = "incomplete" ]; then
+    # Reuse the content-free allowlist for CLI failures before cleanup erases the ledger.
+    "$SCRIPT_DIR/scripts/check-grounding-ledger.py" --required "$REQUIRED_FRAGMENTS_FILE" \
+      --ledger "$GROUNDING_LEDGER" --diagnostics --provider-stderr "$PROVIDER_STDERR_PATH" 2>/dev/null || true
+  fi
 
   if [ "$rc" -ne 0 ]; then
     echo "::error::Validation execution failed"
