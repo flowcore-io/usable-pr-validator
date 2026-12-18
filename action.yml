@@ -119,7 +119,7 @@ inputs:
     required: false
     default: 'OPENCODE_API_KEY'
   fallback-opencode-provider:
-    description: 'Optional opencode-provider to fall back to after retryable failures or an explicit missing-model error. Empty disables fallback.'
+    description: 'Optional opencode-provider to fall back to after retryable failures, an explicit missing-model error or structured verdict-field errors. Empty disables fallback.'
     required: false
     default: ''
   fallback-opencode-model:
