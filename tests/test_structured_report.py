@@ -500,9 +500,10 @@ class StructuredTests(unittest.TestCase):
                 self.assertFalse(metadata["retryable"])
 
     def test_structured_shell_policy(self):
-        for case in ("fallback", "context", "context-unknown", "context-grounding", "terminal", "pending", "malformed", "bad-pass", "deadline"):
+        for case in ("fallback", "context", "context-unknown", "context-grounding", "terminal", "pending", "malformed", "bad-pass", "deadline",
+                     "shape", "shape-exhausted", "shape-permission", "shape-mixed", "shape-no-fallback"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                recovered = case in ("fallback", "context", "context-unknown")
+                recovered = case in ("fallback", "context", "context-unknown", "shape")
                 root = Path(tmp)
                 git = lambda *args: subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
                 git("init", "-q")
@@ -529,6 +530,13 @@ if case in ("pending", "malformed", "context-grounding"):
 if case == "bad-pass":
     print(os.environ["REPORT"].replace("FAIL", "PASS")[:-1] + "1")
     sys.exit(0)
+if case.startswith("shape") and (sys.argv[2] == "primary" or case == "shape-exhausted"):
+    for code in (["structured_verdict_status_duplicate", "structured_permission_denied"] if case == "shape-mixed"
+                 else ["structured_permission_denied"] if case == "shape-permission"
+                 else ["structured_verdict_status_duplicate"]):
+        print(json.dumps({"type": "error", "error": {"name": "StructuredOutputError", "data": {
+            "isRetryable": False, "code": code, "message": "PRIVATE_PROVIDER_CANARY"}}}))
+    sys.exit(1)
 if sys.argv[2] == "primary":
     data = {"message": "PRIVATE_PROVIDER_CANARY"}
     if case == "context-unknown":
@@ -560,12 +568,15 @@ print(os.environ["REPORT"])
                 if case == "deadline":
                     import time
                     env["VALIDATION_DEADLINE_EPOCH"] = str(int(time.time()) + 3)
+                if case == "shape-no-fallback":
+                    env.pop("FALLBACK_OPENCODE_PROVIDER")
+                    env.pop("FALLBACK_OPENCODE_MODEL")
                 proc = subprocess.run(["bash", str(ROOT / "scripts/validate.sh")], cwd=root, env=env,
                                       text=True, capture_output=True, timeout=10)
                 self.assertEqual(proc.returncode, 0 if recovered else 1, proc.stdout + proc.stderr)
                 self.assertEqual(list(private.iterdir()), [])
                 calls = (root / "calls").read_text().splitlines()
-                self.assertEqual(calls, ["openrouter primary"] + (["openrouter fallback"] if recovered else []))
+                self.assertEqual(calls, ["openrouter primary"] + (["openrouter fallback"] if recovered or case == "shape-exhausted" else []))
                 outputs = (root / "outputs").read_text()
                 self.assertIn("validation_passed=false", outputs)
                 self.assertIn("validation_status=" + ("failed" if recovered else "error"), outputs)

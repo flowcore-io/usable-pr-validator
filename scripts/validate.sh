@@ -83,6 +83,16 @@ metadata_retryable() {
   python3 -c 'import json,sys; value=json.loads(sys.argv[1]).get("retryable"); print("true" if value is True else "false" if value is False else "unknown")' "$1"
 }
 
+metadata_verdict_shape_invalid() {
+  python3 -c 'import json,sys; value=json.loads(sys.argv[1]);
+allowed = {"structured_verdict_status_missing", "structured_verdict_status_duplicate",
+           "structured_verdict_critical_missing", "structured_verdict_critical_duplicate",
+           "structured_verdict_fields_extra"}
+print("true" if value.get("error_names") == ["StructuredOutputError"] and
+                value.get("error_codes") and set(value["error_codes"]) <= allowed and
+                not value.get("status_codes") and not value.get("malformed_output_lines") else "false")' "$1"
+}
+
 metadata_model_unavailable() {
   # Only explicit structured model errors authorize failover. In particular,
   # UnknownError can hide auth/billing failures and is not enough evidence.
@@ -609,7 +619,7 @@ run_gemini() {
 # Args: $1 prompt file, $2 opencode-provider (optional, defaults to OPENCODE_PROVIDER),
 #       $3 model id (optional, defaults to OPENCODE_MODEL).
 # Returns: 0 success | 1 terminal failure | 2 retries exhausted
-#          3 explicit model unavailability or eligible context overflow.
+#          3 explicit model unavailability, context overflow or verdict-shape failure.
 # Both 2 and 3 permit the caller's configured fallback within the shared deadline.
 run_opencode() {
   local prompt_file="$1"
@@ -714,6 +724,13 @@ run_opencode() {
       local failure_metadata
       failure_metadata=$(provider_error_metadata "opencode")
       echo "::notice::Provider failure metadata: $failure_metadata"
+
+      if [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ] &&
+         [ "$(metadata_verdict_shape_invalid "$failure_metadata")" = true ]; then
+        # Discard the invalid report; only a fresh, fully verified review can recover.
+        echo "::warning::Structured verdict fields are invalid; trying only the configured fallback review."
+        return 3
+      fi
 
       if [ "$(metadata_model_unavailable "$failure_metadata")" = "true" ]; then
         echo "::warning::Configured OpenCode model is unavailable; skipping retries of the same model."
@@ -877,7 +894,7 @@ main() {
     run_opencode "$prompt_with_replacements" "${OPENCODE_PROVIDER:-}" "${OPENCODE_MODEL:-}" || rc=$?
 
     # Fallback: exhausted retryable failures (rc=2), explicit missing model or
-    # eligible context overflow (rc=3), only to the caller-configured model.
+    # eligible context overflow/verdict shape (rc=3), only to the caller-configured model.
     # Terminal failures (rc=1) bypass fallback: switching cannot fix prompt/auth.
     if { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ -n "${FALLBACK_OPENCODE_PROVIDER:-}" ] && [ -n "${FALLBACK_OPENCODE_MODEL:-}" ]; then
       echo "::warning::Primary OpenCode model exhausted retries or cannot handle this request. Falling back to ${FALLBACK_OPENCODE_PROVIDER}/${FALLBACK_OPENCODE_MODEL}."

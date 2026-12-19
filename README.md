@@ -155,7 +155,7 @@ That's it! Your PRs will now be validated automatically. 🎉
 | `opencode-structured-report` | Verify a dedicated OpenCode report tool and changed-file reads in an isolated session | | `false` |
 | `opencode-provider` | AI provider for OpenCode (e.g., `openrouter`, `anthropic`, `openai`) | | `openrouter` |
 | `opencode-model` | Model ID for OpenCode | | `moonshotai/kimi-k2.5` |
-| `fallback-opencode-provider` | Optional provider to use after retryable failures or an explicit missing-model error; empty disables fallback | | |
+| `fallback-opencode-provider` | Optional provider to use after retryable failures, an explicit missing-model error or structured verdict-field errors; empty disables fallback | | |
 | `fallback-opencode-model` | Fallback model ID; required when `fallback-opencode-provider` is set | | |
 | `fallback-opencode-api-key-secret` | Fallback API key secret name; optional for the same provider because its key is reused, required for a different provider | | |
 | `opencode-api-key-secret` | Secret name for the configured opencode-provider API key | | `OPENCODE_API_KEY` |
@@ -184,7 +184,7 @@ Each attempt starts a password-protected loopback session with fresh state under
 
 Separate narration is never part of the report. A competing verdict, incomplete session, tool error or inconsistent final call fails closed. The exact Markdown field goes through the existing parser, grounding ledger, publication controls and failure gates. A FAIL with no critical findings remains FAIL. No models or fallback settings change. Disable this input to restore the CLI transport.
 
-Report-field failures use fixed diagnostic codes for a missing or duplicate Status/Critical Issues field, or extra Verdict/Outcome fields. This classification exports no report text and preserves the same rejection and retry rules.
+Report-field failures use fixed diagnostic codes for a missing or duplicate Status/Critical Issues field, or extra Verdict/Outcome fields. These reports remain rejected. In structured mode, only these explicit field-shape errors may start one fresh review with the caller-configured fallback model, within the shared deadline. The rejected report is never repaired or published; an invalid fallback still fails the action. Other evidence, permission, grounding and verification errors remain terminal. No report text is exported in diagnostics.
 
 A primary context overflow already eligible for retry skips further primary attempts when a distinct fallback is configured, within the shared deadline. Without one, existing retries apply. Failed grounding, terminal provider errors and local verification failures still stop validation.
 
