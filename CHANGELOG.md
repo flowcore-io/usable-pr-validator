@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.4](https://github.com/flowcore-io/usable-pr-validator/compare/v2.3.3...v2.3.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* allow fresh fallback review for invalid verdict fields ([#70](https://github.com/flowcore-io/usable-pr-validator/issues/70)) ([e2fd3d1](https://github.com/flowcore-io/usable-pr-validator/commit/e2fd3d1a7c69c2861519bb4f66c2f45ac2155dbb))
+
 ## [2.3.3](https://github.com/flowcore-io/usable-pr-validator/compare/v2.3.2...v2.3.3) (2026-12-17)
 
 
