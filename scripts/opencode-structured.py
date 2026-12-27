@@ -556,13 +556,16 @@ or a Grounding Status section; the action supplies grounding status."""
             diagnostic["phase"] = "stream"
             messages = collect(stream, session, prompt)
         diagnostic["phase"] = "verify"
+        if catalog_only:
+            # Forbidden catalog-only calls remain terminal even when the model
+            # labels its inspection incomplete.
+            require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
+                        for part in message["parts"] if part["type"] == "tool"))
         report = checked(messages, session, provider, model, files, eligible, review)
         if catalog_only:
             # Require independent evidence of both names in the provider's
             # response. Neither the prompt nor the synthetic file lists them.
             require(all(name in report for name in DISCOVERY if name.startswith("usable_")))
-            require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
-                        for part in message["parts"] if part["type"] == "tool"))
         return report
     finally:
         try:
@@ -581,6 +584,14 @@ or a Grounding Status section; the action supplies grounding status."""
 def run(config, provider, model, prompt, scratch, diagnostic=None):
     # At most one fresh, same-model review for explicitly unfinished inspection.
     # The caller's hard timeout covers both sessions; no fallback is requested.
+    def require_grounding():
+        ledger = os.environ.get("USABLE_GROUNDING_LEDGER")
+        if ledger:
+            checker = runpy.run_path(str(Path(__file__).with_name("check-grounding-ledger.py")))
+            result = checker["evaluate"](os.environ.get("USABLE_REQUIRED_FRAGMENTS_FILE",
+                                                      "/tmp/usable-required-fragments.txt"), ledger)
+            require(result["status"] != "incomplete", "structured_grounding_incomplete")
+
     retries = os.environ.get("MAX_RETRIES", "2")
     require(isinstance(retries, str) and re.fullmatch(r"[0-9]{1,3}", retries), "structured_completion_invalid")
     attempts = 1 + min(1, int(retries))
@@ -588,14 +599,11 @@ def run(config, provider, model, prompt, scratch, diagnostic=None):
         directory = scratch / ("completion-%s" % attempt)
         directory.mkdir()
         try:
-            return run_attempt(copy.deepcopy(config), provider, model, prompt, directory, diagnostic)
+            report = run_attempt(copy.deepcopy(config), provider, model, prompt, directory, diagnostic)
+            require_grounding()
+            return report
         except CompletionPending:
-            ledger = os.environ.get("USABLE_GROUNDING_LEDGER")
-            if ledger:
-                checker = runpy.run_path(str(Path(__file__).with_name("check-grounding-ledger.py")))
-                result = checker["evaluate"](os.environ.get("USABLE_REQUIRED_FRAGMENTS_FILE",
-                                                          "/tmp/usable-required-fragments.txt"), ledger)
-                require(result["status"] != "incomplete", "structured_grounding_incomplete")
+            require_grounding()
             if attempt + 1 == attempts:
                 raise EvidenceFailure("structured_review_incomplete") from None
             prompt += ("\nAction-owned completion recovery: the prior isolated attempt declared unfinished "

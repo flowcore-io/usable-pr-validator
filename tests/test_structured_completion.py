@@ -128,4 +128,23 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(error.args, ('structured_grounding_incomplete',))
 
 
+    def test_grounding_is_rechecked_before_returning_complete_recovery(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, required = Path(tmp) / 'ledger', Path(tmp) / 'required'
+            ledger.write_text('')
+            required.write_text('')
+            def attempt(*_):
+                calls.append(1)
+                if len(calls) == 1: return checked(messages('incomplete', 'inspection_pending'))
+                ledger.write_text(json.dumps({'fragment_id': 'invalid-input', 'status': 'failed',
+                                             'error': 'validation_error'}) + '\n')
+                return checked(messages(report=REPORT.replace('FAIL', 'PASS')))
+            with patch.dict(DRIVER['run'].__globals__, run_attempt=attempt), patch.dict(os.environ,
+                    USABLE_GROUNDING_LEDGER=str(ledger), USABLE_REQUIRED_FRAGMENTS_FILE=str(required)):
+                with self.assertRaisesRegex(DRIVER['EvidenceFailure'], '^structured_grounding_incomplete$'):
+                    DRIVER['run']({'mcp': {}}, 'p', 'm', 'stage fixture', Path(tmp))
+            self.assertEqual(len(calls), 2)
+
+
 if __name__ == '__main__': unittest.main()
