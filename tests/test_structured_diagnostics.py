@@ -32,6 +32,18 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(result['error_codes'], [code])
                 self.assertIs(result['retryable'], False)
 
+    def test_schema_error_framing_is_classified_without_recovery_or_content(self):
+        canonical = 'The read tool was called with invalid arguments: ' + PRIVATE + '.\nPlease rewrite the input so it satisfies the expected schema.'
+        for error, output, category in ((canonical, '', 'schema_rejection'),
+                (canonical, PRIVATE, 'unknown'), ('permission denied ' + PRIVATE, '', 'unknown'),
+                ('invalid arguments ' + PRIVATE, '', 'unknown'), ('', '', 'unknown')):
+            messages = fixture()
+            state = messages[1]['parts'][0]['state']
+            state.update(status='error', input={}, error=error, output=output)
+            result = self.publication(messages)
+            self.assertIs(result['retryable'], False)
+            self.assertEqual(result['verification_diagnostics'][0]['protocol_failure']['error_category'], category)
+
     def publication(self, messages):
         main = DRIVER["main"]
         def run(*_): return evaluate(messages)
@@ -143,7 +155,7 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertIs(value["retryable"], False)
                 expected = {"stage": stage, "field": field}
                 if field == "read_path":
-                    expected.update(read_status="completed", input_shape="empty")
+                    expected.update(read_status="completed", input_shape="empty", error_category="unknown")
                 self.assertEqual(value["verification_diagnostics"], [{"protocol_failure": expected}])
 
     def test_pinned_failed_read_shape_needs_no_output_but_still_requires_recovery(self):
@@ -222,7 +234,7 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertIs(result["retryable"], False)
                 self.assertEqual(result["verification_diagnostics"], [{"protocol_failure": {
                     "stage": "read_evidence", "field": "read_path",
-                    "read_status": status, "input_shape": shape}}])
+                    "read_status": status, "input_shape": shape, "error_category": "unknown"}}])
         # Malicious labels/extra values cannot cross the second allowlist.
         for key in ("read_status", "input_shape"):
             shape = {"stage": "read_evidence", "field": "read_path",

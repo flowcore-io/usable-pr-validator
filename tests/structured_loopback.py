@@ -51,6 +51,8 @@ class Fixture(BaseHTTPRequestHandler):
                     args["filePath"] = "apps/web/src/app/services"
                 else:
                     args["offset"] = 10000
+            if read and getattr(self.server, "invalid_read_args", False):
+                args = {}
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -207,6 +209,21 @@ def probe(server):
             raise AssertionError("Incomplete review accepted after exhaustion")
         print(model, "verified completion exhaustion remains terminal")
     server.incomplete_reports = 0
+    # Reproduce native pre-execution schema rejection through the actual client.
+    server.invalid_read_args = True
+    for model in MODELS:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_message_field_missing",)
+            shape = exc.diagnostics["protocolFailure"]
+            assert shape["input_shape"] == "empty" and shape["read_status"] == "error"
+            assert shape["error_category"] == "schema_rejection", "native schema framing not established"
+        else:
+            raise AssertionError("Invalid read schema accepted")
+        print(model, "verified native empty-argument schema rejection remains terminal")
+    server.invalid_read_args = False
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()

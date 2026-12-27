@@ -65,6 +65,18 @@ def verdict_diagnostics(report):
                               "truncated": len(report) > len(text)}}
 
 
+def read_error_category(state):
+    # Pinned Tool.InvalidArgumentsError's exact message framing. Do not infer
+    # schema rejection from empty input or arbitrary error substrings.
+    error = state.get("error")
+    if (state.get("status") == "error" and not state.get("output")
+            and isinstance(error, str) and len(error) <= 65536
+            and error.startswith("The read tool was called with invalid arguments: ")
+            and error.endswith(".\nPlease rewrite the input so it satisfies the expected schema.")):
+        return "schema_rejection"
+    return "unknown"
+
+
 def tool_diagnostics(part):
     """Classify only the failed tool's error, not its output or arbitrary arguments."""
     tool = part.get("tool")
@@ -245,7 +257,8 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 if shape:
                     raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
                         "stage": "read_evidence", "field": "read_path",
-                        "read_status": state["status"], "input_shape": shape}})
+                        "read_status": state["status"], "input_shape": shape,
+                        "error_category": read_error_category(state)}})
                 require("\0" not in args["filePath"], "structured_read_path_invalid")
                 resolved = (root / args["filePath"]).resolve()
                 try:

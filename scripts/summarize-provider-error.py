@@ -171,7 +171,10 @@ def _verification_diagnostics(data: dict[str, Any], code: str | None) -> dict[st
     failure = data.get("protocolFailure")
     if (code == "structured_message_field_missing" and isinstance(failure, dict)
             and (set(failure) == {"stage", "field"} or (
-                set(failure) == {"stage", "field", "read_status", "input_shape"}
+                set(failure) in ({"stage", "field", "read_status", "input_shape"},
+                                 {"stage", "field", "read_status", "input_shape", "error_category"})
+                and ("error_category" not in failure or (isinstance(failure["error_category"], str)
+                     and failure["error_category"] in {"schema_rejection", "unknown"}))
                 and failure.get("stage") == "read_evidence" and failure.get("field") == "read_path"
                 and isinstance(failure["read_status"], str) and failure["read_status"] in {"error", "completed"}
                 and isinstance(failure["input_shape"], str)
