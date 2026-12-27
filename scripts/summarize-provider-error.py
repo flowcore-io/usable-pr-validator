@@ -139,6 +139,32 @@ def _direct_code(error: dict[str, Any], data: dict[str, Any]) -> str | None:
     return None
 
 
+def _verification_diagnostics(data: dict[str, Any], code: str | None) -> dict[str, Any]:
+    """A second publication boundary: reject unknown fields, prose and unbounded values."""
+    safe: dict[str, Any] = {}
+    shape = data.get("verdictShape")
+    counts = {"outcome_sections", "status_total", "critical_total", "status_outcome", "status_grounding", "status_other"}
+    if (code in {"structured_verdict_status_missing", "structured_verdict_status_duplicate",
+                 "structured_verdict_critical_missing", "structured_verdict_critical_duplicate"}
+            and isinstance(shape, dict) and set(shape) == counts | {"truncated"}
+            and all(type(shape[key]) is int and 0 <= shape[key] <= 1000 for key in counts)
+            and type(shape["truncated"]) is bool):
+        safe["verdict_shape"] = shape
+    failure = data.get("toolFailure")
+    tools = {"structured_discovery_error": {"grounding", "search"}, "structured_read_error": {"read"},
+             "structured_report_error": {"report"}, "structured_other_error": {"other"}}
+    if (code in tools and isinstance(failure, dict)
+            and set(failure) == {"tool", "category", "argument_shape", "error_truncated"}
+            and isinstance(failure["tool"], str) and failure["tool"] in tools[code]
+            and isinstance(failure["category"], str) and failure["category"] in {
+                "invalid_request", "permission", "not_found", "throttled", "timeout", "transport", "other"}
+            and isinstance(failure["argument_shape"], str)
+            and failure["argument_shape"] in {"not_applicable", "invalid", "workspace_id", "uuid"}
+            and type(failure["error_truncated"]) is bool):
+        safe["tool_failure"] = failure
+    return safe
+
+
 def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, Any]:
     names: set[str] = set()
     statuses: set[int] = set()
@@ -149,6 +175,7 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
     categories: set[str] = set()
     local_phases: set[str] = set()
     local_kinds: set[str] = set()
+    verification: list[dict[str, Any]] = []
 
     for line in stdout_text.splitlines():
         if not line.strip():
@@ -184,6 +211,10 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
         code = _direct_code(error, data)
         if code is not None:
             codes.add(code)
+        if name == "StructuredOutputError" and len(verification) < 4:
+            diagnostics = _verification_diagnostics(data, code)
+            if diagnostics and diagnostics not in verification:
+                verification.append(diagnostics)
         if code == "structured_local_failure":
             for field, allowed, values in (
                 ("localPhase", {"input", "checkout", "snapshot", "configuration", "startup", "session",
@@ -228,6 +259,8 @@ def summarize(provider: str, stdout_text: str, stderr_text: str) -> dict[str, An
     }
     if local_phases or local_kinds:
         metadata.update(local_failure_phases=sorted(local_phases), local_failure_kinds=sorted(local_kinds))
+    if verification:
+        metadata["verification_diagnostics"] = verification
     return metadata
 
 

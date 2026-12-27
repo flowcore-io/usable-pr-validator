@@ -574,7 +574,7 @@ run_gemini() {
       echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
       echo ""
       
-      echo "⚠️ Provider transcript retained privately for structured report extraction"
+      echo "⚠️ Attempt output is ephemeral; only allowlisted failure diagnostics are published"
       local failure_metadata
       failure_metadata=$(provider_error_metadata "gemini")
       echo "::notice::Provider failure metadata: $failure_metadata"
@@ -720,7 +720,7 @@ run_opencode() {
       echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
       echo ""
 
-      echo "⚠️ Provider transcript retained privately for structured report extraction"
+      echo "⚠️ Attempt output is ephemeral; only allowlisted failure diagnostics are published"
       local failure_metadata
       failure_metadata=$(provider_error_metadata "opencode")
       echo "::notice::Provider failure metadata: $failure_metadata"

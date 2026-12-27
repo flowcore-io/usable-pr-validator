@@ -1,0 +1,113 @@
+"""Synthetic two-attempt failure diagnostics through verifier and public CLI."""
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_structured_report import DRIVER, REPORT, fixture, evaluate
+
+ROOT = Path(__file__).parents[1]
+PRIVATE = "PRIVATE_REPORT_QUERY_TOKEN_PATH_UUID_CANARY"
+WORKSPACE = "11111111-1111-4111-8111-111111111111"
+
+
+class DiagnosticsTests(unittest.TestCase):
+    def publication(self, messages):
+        main = DRIVER["main"]
+        def run(*_): return evaluate(messages)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "argv", ["test", "p", "m", tmp]), \
+                patch.object(sys, "stdin", io.StringIO(PRIVATE)), \
+                patch.object(sys, "stdout", io.StringIO()) as output, \
+                patch.object(sys, "stderr", io.StringIO()) as errors, \
+                patch.object(Path, "read_text", return_value="{}"), patch.dict(main.__globals__, run=run):
+            self.assertEqual(main(), 1)
+            self.assertEqual(errors.getvalue(), "")
+            wire = output.getvalue()
+        self.assertNotIn(PRIVATE, wire)
+        return self.cli(wire)
+
+    def cli(self, wire):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, err = Path(tmp) / "out", Path(tmp) / "err"
+            out.write_text(wire)
+            err.write_text(PRIVATE)
+            proc = subprocess.run([sys.executable, str(ROOT / "scripts/summarize-provider-error.py"),
+                                   "--provider", "opencode", "--stdout-file", str(out),
+                                   "--stderr-file", str(err)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stderr, "")
+        self.assertNotIn(PRIVATE, proc.stdout)
+        self.assertNotIn(WORKSPACE, proc.stdout)
+        return json.loads(proc.stdout)
+
+    def test_primary_duplicate_and_fallback_discovery_are_distinct_terminal_failures(self):
+        report = REPORT.replace("## Validation Outcome", "## Grounding Status\n- **Status**: COMPLETE\n" + PRIVATE + "\n## Validation Outcome")
+        primary = self.publication(fixture(report))
+        self.assertEqual(primary["error_codes"], ["structured_verdict_status_duplicate"])
+        self.assertIs(primary["retryable"], False)
+        self.assertEqual(primary["verification_diagnostics"], [{"verdict_shape": {
+            "outcome_sections": 1, "status_total": 2, "critical_total": 1, "status_outcome": 1,
+            "status_grounding": 1, "status_other": 0, "truncated": False}}])
+        messages = fixture()
+        call = messages[1]["parts"][0]
+        call["tool"] = "grounding_fragment"
+        call["state"].update(status="error", input={"uuid": WORKSPACE}, error="MCP error -32602 Invalid grounding request " + PRIVATE)
+        with patch.dict(os.environ, WORKSPACE_ID=WORKSPACE):
+            fallback = self.publication(messages)
+        self.assertEqual(fallback["error_codes"], ["structured_discovery_error"])
+        self.assertIs(fallback["retryable"], False)
+        self.assertEqual(fallback["verification_diagnostics"], [{"tool_failure": {
+            "tool": "grounding", "category": "invalid_request", "argument_shape": "workspace_id",
+            "error_truncated": False}}])
+        self.assertNotIn("verdict_shape", json.dumps(fallback))
+        # Instrumentation does not turn valid FAIL/0 into a parse failure or PASS.
+        self.assertEqual(evaluate(fixture()), {"status": "failed", "passed": False, "critical_issues": 0})
+
+    def test_same_outcome_duplicates_and_other_sections_remain_rejected(self):
+        for insert, category in (("- **Status**: PASS\n", "status_outcome"),
+                                 ("## Summary\n- **Status**: COMPLETE\n", "status_other")):
+            report = REPORT + "\n" + insert + PRIVATE
+            value = self.publication(fixture(report))
+            self.assertEqual(value["error_codes"], ["structured_verdict_status_duplicate"])
+            self.assertGreaterEqual(value["verification_diagnostics"][0]["verdict_shape"][category], 1)
+
+    def test_tool_categories_are_bounded_not_output_or_argument_content(self):
+        for tool, error, category in (("usable_agentic-search-fragments", "fetch failed", "transport"),
+                                      ("grounding_fragment", "not found", "not_found"),
+                                      ("grounding_fragment", "opaque", "other")):
+            messages = fixture()
+            call = messages[1]["parts"][0]
+            call["tool"] = tool
+            call["state"].update(status="error", error=error + " " + PRIVATE,
+                                  output=PRIVATE, input={PRIVATE: PRIVATE})
+            value = self.publication(messages)
+            self.assertEqual(value["verification_diagnostics"][0]["tool_failure"]["category"], category)
+        shape = DRIVER["verdict_diagnostics"](("- **Status**: " + PRIVATE + "\n") * 1200)
+        self.assertEqual(shape["verdictShape"]["status_total"], 1000)
+        self.assertNotIn(PRIVATE, json.dumps(shape))
+        self.assertTrue(DRIVER["verdict_diagnostics"]("x" * (1024 * 1024 + 1))["verdictShape"]["truncated"])
+
+    def test_publication_rejects_forged_diagnostic_fields_and_wrong_error_codes(self):
+        valid = DRIVER["tool_diagnostics"]({"tool": "grounding_fragment", "state": {"error": "opaque", "input": {"uuid": WORKSPACE}}})
+        cases = [{"toolFailure": {**valid["toolFailure"], PRIVATE: PRIVATE}},
+                 {"toolFailure": {**valid["toolFailure"], "category": PRIVATE}},
+                 {"toolFailure": {**valid["toolFailure"], "tool": [PRIVATE]}},
+                 {"toolFailure": {**valid["toolFailure"], "error_truncated": PRIVATE}},
+                 {"verdictShape": {"status_total": PRIVATE}}]
+        for diagnostics in cases:
+            event = {"type": "error", "error": {"name": "StructuredOutputError", "data": {
+                "code": "structured_discovery_error", "isRetryable": False, **diagnostics}}}
+            value = self.cli(json.dumps(event))
+            self.assertNotIn("verification_diagnostics", value)
+            self.assertIs(value["retryable"], False)
+        event["error"]["data"] = {"code": "rate_limit_exceeded", "isRetryable": False, **valid}
+        self.assertNotIn("verification_diagnostics", self.cli(json.dumps(event)))
+
+
+if __name__ == "__main__": unittest.main()

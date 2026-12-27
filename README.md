@@ -860,6 +860,37 @@ contain no rejected content and do not change retry or acceptance policy.
 Unexpected local failures also expose allowlisted phase and exception-category
 labels, never exception messages, field names, paths or response bodies. They remain
 terminal; the labels identify the last operation attempted, not a proven root cause.
+Structured verifier failures additionally carry `verification_diagnostics`, at most
+four allowlisted records per metadata event. Verdict-shape records contain counts
+(capped at1,000) for status/critical fields and status locations (outcome, grounding,
+other), plus a truncation flag; scans stop at1,048,576 characters. Tool-failure
+records contain a fixed tool category, an error-string pattern category, grounding
+argument shape (UUID/workspace-ID/invalid), and a truncation flag. Error-string
+classification scans at most65,536 characters and is only a diagnostic hint, not
+proof of an HTTP cause or input to retry/acceptance decisions. A second strict
+publication allowlist rejects unknown keys, prose, invalid enum values and
+unbounded counts. Queries, error messages, report text, filenames, URLs and UUIDs
+are never exported. Valid FAIL/0, one terminal verdict, successful approved reads,
+discovery, grounding and retry/fallback policies are unchanged.
+
+Failed structured attempts are **not durably retained**. Session events are held
+in memory; the OpenCode snapshot/cache/database live in a TemporaryDirectory that
+is removed on return or exception. The shell truncates private stdout/stderr for
+each attempt and removes its mode700 directory on exit. Only checked final reports
+(or action-generated error metadata) can become artifacts. Encrypted final-report
+export does not capture rejected attempts. The former “retained privately” log
+message was misleading; operational logs now call the output ephemeral. The safe
+metadata is emitted for each failed attempt before fallback can overwrite files.
+
+For Ops PR142 run52115330263, the primary duplicate-status error and configured
+fallback discovery-tool error are confirmed publicly, but their exact historical
+content/cause was not retained. Artifact inventory contained sanitized stage
+reports only. Synthetic tests reproduce both failure classes; they do not recover
+or establish that historical cause. A reviewed immutable consumer pin and controlled
+fresh hosted validation are required to collect new diagnostic evidence. Never
+clear those failures by deleting competing statuses, accepting failed discovery,
+changing models, exposing raw transcripts or bypassing grounding.
+
 Denied-read provenance also compares UUIDs privately with the review prompt,
 completed file reads and completed additional fragment output. These text labels
 prove only string presence. Each input is capped at 1,048,576 characters and their

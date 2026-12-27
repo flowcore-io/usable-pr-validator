@@ -29,7 +29,61 @@ class IncompleteReport(ValueError):
 
 
 class EvidenceFailure(ValueError):
-    pass
+    def __init__(self, code, diagnostics=None):
+        super().__init__(code)
+        self.diagnostics = diagnostics
+
+
+def verdict_diagnostics(report):
+    """Only bounded counts and fixed section labels, never matched content."""
+    text = report[:1024 * 1024]
+    counts = {"outcome_sections": 0, "status_total": 0, "critical_total": 0,
+              "status_outcome": 0, "status_grounding": 0, "status_other": 0}
+    section = "other"
+    for line in text.splitlines():
+        if re.fullmatch(r"## Validation Outcome\s*", line):
+            section = "outcome"
+            counts["outcome_sections"] += 1
+        elif re.match(r"^## ", line):
+            section = "grounding" if re.fullmatch(r"## Grounding Status\s*", line) else "other"
+        match = VERDICT_FIELD.match(line)
+        if match and match[1].lower() == "status":
+            counts["status_total"] += 1
+            counts["status_" + section] += 1
+        elif match and match[1].lower() == "critical issues":
+            counts["critical_total"] += 1
+    return {"verdictShape": {**{key: min(value, 1000) for key, value in counts.items()},
+                              "truncated": len(report) > len(text)}}
+
+
+def tool_diagnostics(part):
+    """Classify only the failed tool's error, not its output or arbitrary arguments."""
+    tool = part.get("tool")
+    kind = ("grounding" if tool == "grounding_fragment" else "search" if tool in DISCOVERY else
+            "read" if tool == "read" else "report" if tool == "StructuredOutput" else "other")
+    state = part.get("state", {})
+    error = state.get("error")
+    message = error[:65536] if isinstance(error, str) else ""
+    category = "other"
+    for label, pattern in (
+        ("invalid_request", r"-32602|invalid (?:grounding request|params|parameters|arguments)"),
+        ("permission", r"permission denied|forbidden|unauthorized|\bEACCES\b|\bEPERM\b"),
+        ("not_found", r"not found|\bENOENT\b"),
+        ("throttled", r"rate.limit|too many requests"),
+        ("timeout", r"timed? ?out|deadline exceeded"),
+        ("transport", r"ECONNREFUSED|ECONNRESET|ENOTFOUND|fetch failed|connection closed"),
+    ):
+        if re.search(pattern, message, re.I):
+            category = label
+            break
+    shape = "not_applicable"
+    if kind == "grounding":
+        args = state.get("input")
+        value = args.get("uuid") if isinstance(args, dict) and set(args) == {"uuid"} else None
+        shape = ("invalid" if not isinstance(value, str) or not UUID_TEXT.fullmatch(value) else
+                 "workspace_id" if value.lower() == os.environ.get("WORKSPACE_ID", "").lower() else "uuid")
+    return {"toolFailure": {"tool": kind, "category": category, "argument_shape": shape,
+                            "error_truncated": isinstance(error, str) and len(error) > len(message)}}
 
 
 def require(condition, code="structured_evidence_invalid"):
@@ -94,7 +148,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                     kind = ("read" if part["tool"] == "read" else "discovery" if part["tool"] in DISCOVERY
                             else "report" if part["tool"] == "StructuredOutput" else "other")
                     code = "structured_" + kind + "_error" if part["state"]["status"] == "error" else "structured_tool_incomplete"
-                    raise EvidenceFailure(code)
+                    raise EvidenceFailure(code, tool_diagnostics(part))
                 calls.append(part)
             if part["type"] == "text":
                 require(not COMPETING.search(part["text"]), "structured_competing_prose")
@@ -116,8 +170,10 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
             for field, label in (("status", "status"), ("critical issues", "critical")):
                 count = fields.count(field)
-                require(count > 0, "structured_verdict_" + label + "_missing")
-                require(count == 1, "structured_verdict_" + label + "_duplicate")
+                if count != 1:
+                    suffix = "missing" if count == 0 else "duplicate"
+                    raise EvidenceFailure("structured_verdict_" + label + "_" + suffix,
+                                          verdict_diagnostics(obj["report"]))
             require(len(fields) == 2, "structured_verdict_fields_extra")
             return obj["report"]
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
@@ -459,6 +515,8 @@ def main():
         error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
     except EvidenceFailure as exc:
         error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": exc.args[0]}}
+        if exc.diagnostics:
+            error["data"].update(exc.diagnostics)
     except Exception as exc:
         # Checkout, permissions, integrity and local configuration errors
         # cannot be repaired by switching to the fallback model.
