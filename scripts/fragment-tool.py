@@ -1,6 +1,7 @@
 """Minimal stdio MCP adapter for the existing ledger-backed UUID reader."""
 
 import json
+import os
 import runpy
 from pathlib import Path
 import subprocess
@@ -34,8 +35,12 @@ def respond(method, params):
         # Every rejected shape still goes through the ledger-backed reader with
         # an invalid sentinel. No malformed call can escape the grounding gate.
         value = args["uuid"] if reason is None else ""
+        reader_env = dict(os.environ)
+        reader_env.pop("USABLE_FRAGMENT_INPUT_SHAPE", None)
+        if reason:
+            reader_env["USABLE_FRAGMENT_INPUT_SHAPE"] = reason
         read = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("read-usable-fragment.py")),
-                               value if isinstance(value, str) else ""], stdout=subprocess.PIPE, text=True)
+                               value if isinstance(value, str) else ""], stdout=subprocess.PIPE, text=True, env=reader_env)
         return {"isError": bool(read.returncode), "content": [{"type": "text",
                 "text": ("Invalid fragment arguments (" + reason + "). " + ARGUMENT_HELP if reason else
                          "Fragment read failed; grounding remains incomplete.") if read.returncode else read.stdout}]}

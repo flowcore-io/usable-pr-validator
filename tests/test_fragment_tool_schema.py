@@ -62,6 +62,29 @@ class FragmentSchemaTests(unittest.TestCase):
                 self.assertEqual(evaluation['status'], 'incomplete')
                 self.assertEqual(evaluation['missing_required'], [])
                 self.assertEqual(evaluation['failed_attempts'], ['invalid-input'])
+                diagnostics = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/check-grounding-ledger.py'),
+                    '--required', str(required), '--ledger', str(ledger), '--diagnostics'],
+                    capture_output=True, text=True)
+                self.assertEqual(diagnostics.returncode, 1)
+                public = json.loads(diagnostics.stdout)
+                self.assertEqual(public['input_shapes'], [reason])
+                self.assertNotIn(CANARY, diagnostics.stdout)
+                self.assertNotIn(UUID, diagnostics.stdout)
+
+
+    def test_diagnostic_rejects_unrecognized_shape_without_leaking_record_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, required = Path(tmp) / 'ledger', Path(tmp) / 'required'
+            required.write_text('')
+            for value in (CANARY, None, {'private': CANARY}, ['invalid_uuid']):
+                ledger.write_text(json.dumps({'fragment_id': 'invalid-input', 'status': 'failed',
+                    'error': 'validation_error', 'input_shape': value}) + '\n')
+                result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/check-grounding-ledger.py'),
+                    '--required', str(required), '--ledger', str(ledger), '--diagnostics'],
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)['input_shapes'], ['unknown'])
+                self.assertNotIn(CANARY, result.stdout + result.stderr)
 
     def test_missing_arguments_uses_same_failed_ledger_path(self):
         with patch.object(TOOL['subprocess'], 'run') as call:
