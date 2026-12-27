@@ -117,23 +117,43 @@ def checkout():
     return head, tree, files, eligible
 
 
+PROTOCOL_FIELDS = {
+    "info": "message_header", "id": "message_identity", "role": "role", "sessionID": "session_identity",
+    "parentID": "parent_identity", "providerID": "provider_identity", "modelID": "model_identity",
+    "time": "timing", "completed": "completion", "finish": "finish", "parts": "parts",
+    "messageID": "part_message_identity", "type": "part_type", "state": "tool_state",
+    "status": "tool_status", "tool": "tool_name", "text": "text_content", "input": "tool_input",
+    "filePath": "read_path", "output": "read_output",
+}
+PROTOCOL_STAGES = {"user_header", "message_ids", "assistant_header", "part_header", "tool_state",
+                   "text_content", "final_report", "read_evidence", "unknown"}
+
+
 def checked(messages, session, provider, model, files, eligible, root=None):
+    context = {"stage": "unknown"}
     try:
-        return checked_fields(messages, session, provider, model, files, eligible, root)
-    except KeyError:
-        # Missing protocol fields are rejected without publishing their names or
-        # values. They must never escape as opaque local verifier exceptions.
-        raise EvidenceFailure("structured_message_field_missing") from None
+        return checked_fields(messages, session, provider, model, files, eligible, root, context)
+    except KeyError as exc:
+        # Never export arbitrary field names or values. This fixed mapping only
+        # identifies the expected protocol shape that could not be inspected.
+        key = exc.args[0] if exc.args and isinstance(exc.args[0], str) else None
+        stage = context["stage"] if context["stage"] in PROTOCOL_STAGES else "unknown"
+        raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
+            "stage": stage, "field": PROTOCOL_FIELDS.get(key, "other")}}) from None
 
 
-def checked_fields(messages, session, provider, model, files, eligible, root=None):
+def checked_fields(messages, session, provider, model, files, eligible, root=None, context=None):
+    context = {} if context is None else context
     root = (root or Path.cwd()).resolve()
     user, *turns = messages
+    context["stage"] = "user_header"
     require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns, "structured_user_identity")
+    context["stage"] = "message_ids"
     require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
     inspected = False
     failed_reads = set()
     for turn in turns:
+        context["stage"] = "assistant_header"
         info, parts = turn["info"], turn["parts"]
         require(info["sessionID"] == session and info["parentID"] == user["info"]["id"]
                 and info["role"] == "assistant" and not info.get("error")
@@ -141,8 +161,10 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 and info["time"]["completed"] and info["finish"] in ("stop", "tool-calls"), "structured_turn_identity")
         calls = []
         for part in parts:
+            context["stage"] = "part_header"
             require(part["messageID"] == info["id"] and part["sessionID"] == session, "structured_part_identity")
             if part["type"] == "tool":
+                context["stage"] = "tool_state"
                 if (part["state"]["status"] != "completed" and
                         not (part["tool"] == "read" and part["state"]["status"] == "error")):
                     kind = ("read" if part["tool"] == "read" else "discovery" if part["tool"] in DISCOVERY
@@ -151,7 +173,9 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                     raise EvidenceFailure(code, tool_diagnostics(part))
                 calls.append(part)
             if part["type"] == "text":
+                context["stage"] = "text_content"
                 require(not COMPETING.search(part["text"]), "structured_competing_prose")
+        context["stage"] = "final_report"
         if turn is turns[-1]:
             require(not failed_reads, "structured_read_error")
             if "structured" not in info:
@@ -177,6 +201,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
             require(len(fields) == 2, "structured_verdict_fields_extra")
             return obj["report"]
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
+        context["stage"] = "read_evidence"
         for call in calls:
             require(call["tool"] in DISCOVERY or call["tool"] == "read", "structured_tool_unapproved")
             if call["tool"] == "read":

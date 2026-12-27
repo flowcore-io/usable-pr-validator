@@ -867,7 +867,11 @@ other), plus a truncation flag; scans stop at1,048,576 characters. Tool-failure
 records contain a fixed tool category, an error-string pattern category, grounding
 argument shape (UUID/workspace-ID/invalid), and a truncation flag. Error-string
 classification scans at most65,536 characters and is only a diagnostic hint, not
-proof of an HTTP cause or input to retry/acceptance decisions. A second strict
+proof of an HTTP cause or input to retry/acceptance decisions. Missing expected
+protocol fields also publish a fixed inspection stage and allowlisted field category
+(e.g. assistant-header/completion or read-evidence/read-path). Unknown KeyError keys
+map to `other`; exception names/values and arbitrary object keys are never copied.
+The context is per invocation, not global. A second strict
 publication allowlist rejects unknown keys, prose, invalid enum values and
 unbounded counts. Queries, error messages, report text, filenames, URLs and UUIDs
 are never exported. Valid FAIL/0, one terminal verdict, successful approved reads,
@@ -890,6 +894,17 @@ or establish that historical cause. A reviewed immutable consumer pin and contro
 fresh hosted validation are required to collect new diagnostic evidence. Never
 clear those failures by deleting competing statuses, accepting failed discovery,
 changing models, exposing raw transcripts or bypassing grounding.
+
+The controlled Ops142 run52119231770 rejected a missing expected protocol field
+without enough shape information under the earlier diagnostic version. The new
+stage/category mapping covers every dictionary-access group in the verifier and is
+independently allowlisted by the public summarizer. It does not infer the historical
+missing key. The pinned [OpenCode1.18.17 session schema](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/schema/src/v1/session.ts)
+permits incomplete Assistant timing/finish fields and failed tool states without
+output. Incomplete assistants remain unreviewable and terminal; a failed approved
+read without output remains blocking until a successful nonempty read of the same
+file. Synthetic protocol tests verify both behaviors. No new retry or fallback is
+permitted for a missing-field failure.
 
 Denied-read provenance also compares UUIDs privately with the review prompt,
 completed file reads and completed additional fragment output. These text labels

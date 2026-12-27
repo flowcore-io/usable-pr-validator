@@ -162,6 +162,18 @@ def _verification_diagnostics(data: dict[str, Any], code: str | None) -> dict[st
             and failure["argument_shape"] in {"not_applicable", "invalid", "workspace_id", "uuid"}
             and type(failure["error_truncated"]) is bool):
         safe["tool_failure"] = failure
+    failure = data.get("protocolFailure")
+    if (code == "structured_message_field_missing" and isinstance(failure, dict)
+            and set(failure) == {"stage", "field"}
+            and isinstance(failure["stage"], str) and failure["stage"] in {
+                "user_header", "message_ids", "assistant_header", "part_header", "tool_state",
+                "text_content", "final_report", "read_evidence", "unknown"}
+            and isinstance(failure["field"], str) and failure["field"] in {
+                "message_header", "message_identity", "role", "session_identity", "parent_identity",
+                "provider_identity", "model_identity", "timing", "completion", "finish", "parts",
+                "part_message_identity", "part_type", "tool_state", "tool_status", "tool_name",
+                "text_content", "tool_input", "read_path", "read_output", "other"}):
+        safe["protocol_failure"] = failure
     return safe
 
 

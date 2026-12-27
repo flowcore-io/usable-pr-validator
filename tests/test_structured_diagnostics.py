@@ -93,6 +93,79 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(shape))
         self.assertTrue(DRIVER["verdict_diagnostics"]("x" * (1024 * 1024 + 1))["verdictShape"]["truncated"])
 
+    def test_expected_protocol_accesses_have_fixed_stage_and_field_categories(self):
+        cases = [
+            ((0, "info"), "user_header", "message_header"),
+            ((0, "info", "role"), "user_header", "role"),
+            ((0, "info", "id"), "message_ids", "message_identity"),
+            ((1, "parts"), "assistant_header", "parts"),
+            ((1, "info", "sessionID"), "assistant_header", "session_identity"),
+            ((1, "info", "parentID"), "assistant_header", "parent_identity"),
+            ((1, "info", "providerID"), "assistant_header", "provider_identity"),
+            ((1, "info", "modelID"), "assistant_header", "model_identity"),
+            ((1, "info", "time"), "assistant_header", "timing"),
+            ((1, "info", "time", "completed"), "assistant_header", "completion"),
+            ((1, "info", "finish"), "assistant_header", "finish"),
+            ((1, "parts", 0, "messageID"), "part_header", "part_message_identity"),
+            ((1, "parts", 0, "sessionID"), "part_header", "session_identity"),
+            ((1, "parts", 0, "type"), "part_header", "part_type"),
+            ((1, "parts", 0, "state"), "tool_state", "tool_state"),
+            ((1, "parts", 0, "state", "status"), "tool_state", "tool_status"),
+            ((1, "parts", 0, "tool"), "read_evidence", "tool_name"),
+            ((2, "parts", 1, "text"), "text_content", "text_content"),
+            ((2, "parts", 0, "state", "input"), "final_report", "tool_input"),
+            ((1, "parts", 0, "state", "input"), "read_evidence", "tool_input"),
+            ((1, "parts", 0, "state", "input", "filePath"), "read_evidence", "read_path"),
+            ((1, "parts", 0, "state", "output"), "read_evidence", "read_output"),
+        ]
+        for path, stage, field in cases:
+            messages = fixture()
+            node = messages
+            for key in path[:-1]: node = node[key]
+            del node[path[-1]]
+            with self.subTest(path=path):
+                value = self.publication(messages)
+                self.assertEqual(value["error_codes"], ["structured_message_field_missing"])
+                self.assertIs(value["retryable"], False)
+                self.assertEqual(value["verification_diagnostics"], [{"protocol_failure": {"stage": stage, "field": field}}])
+
+    def test_pinned_failed_read_shape_needs_no_output_but_still_requires_recovery(self):
+        # OpenCode1.18.17 ToolStateError has input/error/time but no output.
+        from copy import deepcopy
+        messages = fixture()
+        recovered = deepcopy(messages[1])
+        recovered["info"]["id"] = "recovered"
+        recovered["parts"][0]["messageID"] = "recovered"
+        state = messages[1]["parts"][0]["state"]
+        state.update(status="error", error=PRIVATE, time={"start": 1, "end": 2})
+        del state["output"]
+        with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "structured_read_error"):
+            evaluate(messages)
+        messages.insert(2, recovered)
+        self.assertEqual(evaluate(messages), {"status": "failed", "passed": False, "critical_issues": 0})
+
+    def test_missing_field_diagnostic_publication_rejects_unknown_keys_and_labels(self):
+        for shape in ({"stage": PRIVATE, "field": "read_path"},
+                      {"stage": "read_evidence", "field": PRIVATE},
+                      {"stage": "read_evidence", "field": "read_path", PRIVATE: PRIVATE},
+                      {"stage": [PRIVATE], "field": "read_path"}):
+            wire = json.dumps({"type": "error", "error": {"name": "StructuredOutputError", "data": {
+                "code": "structured_message_field_missing", "isRetryable": False, "protocolFailure": shape}}})
+            value = self.cli(wire)
+            self.assertNotIn("verification_diagnostics", value)
+            self.assertIs(value["retryable"], False)
+        wire = json.dumps({"type": "error", "error": {"name": "StructuredOutputError", "data": {
+            "code": "rate_limit_exceeded", "protocolFailure": {"stage": "read_evidence", "field": "read_path"}}}})
+        self.assertNotIn("verification_diagnostics", self.cli(wire))
+
+        for key in (PRIVATE, {PRIVATE: PRIVATE}):
+            def unexpected(*args):
+                args[-1]["stage"] = PRIVATE
+                raise KeyError(key)
+            with patch.dict(DRIVER["checked"].__globals__, checked_fields=unexpected):
+                value = self.publication(fixture())
+            self.assertEqual(value["verification_diagnostics"], [{"protocol_failure": {"stage": "unknown", "field": "other"}}])
+
     def test_publication_rejects_forged_diagnostic_fields_and_wrong_error_codes(self):
         valid = DRIVER["tool_diagnostics"]({"tool": "grounding_fragment", "state": {"error": "opaque", "input": {"uuid": WORKSPACE}}})
         cases = [{"toolFailure": {**valid["toolFailure"], PRIVATE: PRIVATE}},
