@@ -40,7 +40,10 @@ class Fixture(BaseHTTPRequestHandler):
             recover = getattr(self.server, "recover_read", False)
             read = tool_replies < (2 if recover else 1)
             name = "read" if read else "StructuredOutput"
-            args = {"filePath": self.server.target} if read else {"report": self.server.report}
+            args = {"filePath": self.server.target} if read else {"report": self.server.report, "completion": "complete", "incompleteReason": "none"}
+            if not read and getattr(self.server, "incomplete_reports", 0):
+                self.server.incomplete_reports -= 1
+                args.update(completion="incomplete", incompleteReason="inspection_pending")
             if recover and read and tool_replies == 0:
                 if recover == "missing":
                     args["filePath"] = "does-not-exist.txt"
@@ -135,6 +138,8 @@ def probe(server):
     separator_lookalike = target.replace("/", "\\")
     Path(separator_lookalike).write_text("DENIED_READ_CANARY")
     os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
+    Path("required").write_text("")
+    os.environ["USABLE_REQUIRED_FRAGMENTS_FILE"] = str(Path.cwd() / "required")
     mcp_calls = Path.cwd() / "mcp-calls"
     for model in MODELS:
         replies.clear()
@@ -177,6 +182,31 @@ def probe(server):
             finally:
                 server.recover_read = False
             print(model, "verified", recovery, "read recovery without changing FAIL/0")
+    # These are real pinned-client sessions, but local synthetic model output.
+    for model in MODELS:
+        server.target, server.report = target, REPORT
+        server.incomplete_reports = 1
+        seen.clear()
+        replies.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        assert result == REPORT and parse(result)["status"] == "failed"
+        assert len(seen) == 4 and len(replies) == 2
+        assert all("SYNTHETIC_READ_CANARY" in value for value in replies)
+        print(model, "verified explicit incomplete then fresh complete FAIL/0")
+        server.incomplete_reports = 2
+        seen.clear()
+        replies.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert len(seen) == 4 and len(replies) == 2
+        else:
+            raise AssertionError("Incomplete review accepted after exhaustion")
+        print(model, "verified completion exhaustion remains terminal")
+    server.incomplete_reports = 0
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()
@@ -248,7 +278,7 @@ if __name__ == "__main__":
     os.environ.clear()
     os.environ.update(safe)
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(60)
+    signal.alarm(120)
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as work:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         old = Path.cwd()

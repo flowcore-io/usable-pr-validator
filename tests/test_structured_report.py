@@ -28,7 +28,8 @@ def fixture(report=REPORT):
         return {"info": info, "parts": [part]}
 
     final = assistant("last", "StructuredOutput", {"report": report})
-    final["info"]["structured"] = {"report": report}
+    final["info"]["structured"] = {"report": report, "completion": "complete", "incompleteReason": "none"}
+    final["parts"][0]["state"]["input"] = final["info"]["structured"]
     final["parts"].append({"id": "narration", "messageID": "last", "sessionID": "s",
                            "type": "text", "text": "I finished inspecting the fixture."})
     return [{"info": {"role": "user", "id": "user", "sessionID": "s"},
@@ -461,7 +462,7 @@ class StructuredTests(unittest.TestCase):
                     with self.assertRaisesRegex(OSError, "stop before server"):
                         DRIVER["run"]({"mcp": {}}, "p", "m", "fixture", scratch, diagnostic)
                 self.assertEqual(diagnostic, {"phase": "startup"})
-                snapshot = scratch / "repository"
+                snapshot = scratch / "completion-0" / "repository"
                 self.assertEqual(server.call_args.kwargs["cwd"], snapshot)
                 copied = {str(path.relative_to(snapshot)) for path in snapshot.rglob("*")
                           if path.is_file() and ".git" not in path.relative_to(snapshot).parts}

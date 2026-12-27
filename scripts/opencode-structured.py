@@ -1,6 +1,8 @@
 """One isolated OpenCode session. Only the verified report leaves this process."""
 
 import base64
+import copy
+import runpy
 import json
 import os
 from pathlib import Path
@@ -12,8 +14,11 @@ import tempfile
 import urllib.request
 
 FORMAT = {"type": "json_schema", "retryCount": 0, "schema": {
-    "type": "object", "required": ["report"], "additionalProperties": False,
-    "properties": {"report": {"type": "string"}},
+    "type": "object", "required": ["report", "completion", "incompleteReason"], "additionalProperties": False,
+    "properties": {"report": {"type": "string"},
+                   "completion": {"type": "string", "enum": ["complete", "incomplete"]},
+                   "incompleteReason": {"type": "string", "enum": [
+                       "none", "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"]}},
 }}
 COMPETING = re.compile(r"PR Validation Report|Validation Outcome|Critical Issues|\b(?:PASS|FAIL)\b", re.I)
 
@@ -26,6 +31,10 @@ UUID_TEXT = re.compile(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 class IncompleteReport(ValueError):
     """Only a missing terminal response permits another whole-review attempt."""
+
+
+class CompletionPending(ValueError):
+    """Explicit zero-finding unfinished inspection, never a review verdict."""
 
 
 class EvidenceFailure(ValueError):
@@ -188,7 +197,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 # never recover a verdict from tool input or accept this attempt.
                 raise IncompleteReport()
             obj = info["structured"]
-            require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str), "structured_final_object")
+            require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason"} and isinstance(obj["report"], str), "structured_final_object")
             require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                     and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
@@ -199,7 +208,26 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                     raise EvidenceFailure("structured_verdict_" + label + "_" + suffix,
                                           verdict_diagnostics(obj["report"]))
             require(len(fields) == 2, "structured_verdict_fields_extra")
-            return obj["report"]
+            # Parse before considering recovery: malformed reports and complete
+            # FAIL/0 decisions are never reclassified as unfinished transport.
+            parser = runpy.run_path(str(Path(__file__).with_name("parse-validation-report.py")))
+            try:
+                outcome = parser["parse_report"](obj["report"])
+            except ValueError:
+                raise EvidenceFailure("structured_completion_invalid") from None
+            state, reason = obj["completion"], obj["incompleteReason"]
+            require(isinstance(state, str) and isinstance(reason, str), "structured_completion_invalid")
+            if state == "complete":
+                require(reason == "none", "structured_completion_invalid")
+                return obj["report"]
+            require(state == "incomplete" and reason in {
+                "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"},
+                "structured_completion_invalid")
+            require(outcome["status"] == "failed" and outcome["critical_issues"] == 0,
+                    "structured_completion_invalid")
+            if reason == "inspection_pending":
+                raise CompletionPending()
+            raise EvidenceFailure("structured_review_incomplete")
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
         context["stage"] = "read_evidence"
         for call in calls:
@@ -419,7 +447,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def run(config, provider, model, prompt, scratch, diagnostic=None):
+def run_attempt(config, provider, model, prompt, scratch, diagnostic=None):
     diagnostic = {} if diagnostic is None else diagnostic
     diagnostic["phase"] = "checkout"
     head, tree, files, eligible = checkout()
@@ -500,6 +528,14 @@ tracked files in this snapshot; directory listings do not count as inspection.
 A rejected read is not evidence. For a known approved file, issue a corrected
 read with filePath and obtain successful nonempty numbered output before reporting.
 Never infer a missing path from an error or claim a failed read inspected a file.
+This is an authorized noninteractive review. Complete the assigned stage without
+asking the user to proceed. StructuredOutput also requires completion and incompleteReason.
+Use completion=complete and incompleteReason=none only after finishing all relevant
+inspection. A completed FAIL, including zero critical issues, is a final decision.
+If relevant inspection is unfinished but approved reads remain available, submit
+completion=incomplete, incompleteReason=inspection_pending, with a FAIL/0 report.
+Use access_denied, budget_exhausted or grounding_unavailable for those real blockers;
+they are terminal. Never label a finding, disagreement or denied tool as inspection_pending.
 Submit the entire final Markdown answer in StructuredOutput.report, starting
 with # PR Validation Report. Do not repeat a verdict outside that field.
 Put Status and Critical Issues only in ## Validation Outcome, using exactly one
@@ -540,6 +576,32 @@ or a Grounding Status section; the action supplies grounding status."""
         except Exception:
             diagnostic["phase"] = "cleanup"
             raise
+
+
+def run(config, provider, model, prompt, scratch, diagnostic=None):
+    # At most one fresh, same-model review for explicitly unfinished inspection.
+    # The caller's hard timeout covers both sessions; no fallback is requested.
+    retries = os.environ.get("MAX_RETRIES", "2")
+    require(isinstance(retries, str) and re.fullmatch(r"[0-9]{1,3}", retries), "structured_completion_invalid")
+    attempts = 1 + min(1, int(retries))
+    for attempt in range(attempts):
+        directory = scratch / ("completion-%s" % attempt)
+        directory.mkdir()
+        try:
+            return run_attempt(copy.deepcopy(config), provider, model, prompt, directory, diagnostic)
+        except CompletionPending:
+            ledger = os.environ.get("USABLE_GROUNDING_LEDGER")
+            if ledger:
+                checker = runpy.run_path(str(Path(__file__).with_name("check-grounding-ledger.py")))
+                result = checker["evaluate"](os.environ.get("USABLE_REQUIRED_FRAGMENTS_FILE",
+                                                          "/tmp/usable-required-fragments.txt"), ledger)
+                require(result["status"] != "incomplete", "structured_grounding_incomplete")
+            if attempt + 1 == attempts:
+                raise EvidenceFailure("structured_review_incomplete") from None
+            prompt += ("\nAction-owned completion recovery: the prior isolated attempt declared unfinished "
+                       "inspection, not a final decision. Finish the entire assigned stage now with fresh "
+                       "successful approved reads. Do not request permission or infer any prior inspection. "
+                       "Preserve genuine findings and report complete FAIL when warranted.\n")
 
 
 def main():

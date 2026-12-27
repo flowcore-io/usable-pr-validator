@@ -1326,3 +1326,29 @@ PATH. The `opencode-ai@1.18.17` npm command points to `bin/opencode.exe`, which
 requires postinstall replacement; installing that wrapper with scripts disabled
 left an unexecutable placeholder on Linux. This correction affects only the
 credential-free probe, not production action client installation or review gates.
+
+
+### Explicit structured completion
+
+The action-owned structured object requires `report`, `completion` and
+`incompleteReason`. Completed reviews use `complete`/`none`; their exact report
+verdict is final, including FAIL with zero critical issues. Words in report prose
+never choose recovery. Missing or contradictory fields fail closed.
+
+Only `incomplete`/`inspection_pending` with a parsed FAIL/0 report can request one
+fresh, isolated review of the entire assigned stage on the same configured model.
+This is capped at two total sessions and respects `max-retries: 0` (one session).
+The original caller hard timeout covers both; no completion-specific fallback or
+outer retry is requested on exhaustion. No partial report/evidence is carried into
+the fresh session. It must perform its own approved successful reads, and full
+ledger grounding is required. A positive critical count, PASS+incomplete, denied
+access, budget exhaustion, failed grounding, malformed report, identity mismatch
+or failed/unapproved tool remains terminal. An exhausted completion attempt returns
+fixed nonretryable `structured_review_incomplete`, never a report or fabricated PASS.
+
+The real-client credential-free loopback now exercises incomplete then fresh
+complete FAIL/0, genuine complete FAIL/0 with no retry, and terminal exhaustion for
+both synthetic routes. Its test-program alarm is120seconds for the expanded matrix;
+production review deadlines and model choices are unchanged. This protocol does
+not certify model assertions or prove that a historical premature stop is fixed;
+consumer hosted verification remains necessary after independent immutable review.
