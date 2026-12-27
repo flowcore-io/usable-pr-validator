@@ -23,6 +23,9 @@ ALLOWED_ERROR_NAMES = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "structured_messages_empty_or_invalid",
+    "structured_read_path_invalid",
+    "structured_read_path_outside_snapshot",
     "structured_message_field_missing",
     "structured_completion_invalid",
     "structured_review_incomplete",

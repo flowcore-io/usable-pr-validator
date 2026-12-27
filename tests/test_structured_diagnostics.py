@@ -18,6 +18,20 @@ WORKSPACE = "11111111-1111-4111-8111-111111111111"
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_value_failure_boundaries_remain_terminal_and_publish_fixed_codes(self):
+        cases = [([], 'structured_messages_empty_or_invalid')]
+        for path, code in (('/PRIVATE_REPORT_QUERY_TOKEN_PATH_UUID_CANARY', 'structured_read_path_outside_snapshot'),
+                           ('../PRIVATE_REPORT_QUERY_TOKEN_PATH_UUID_CANARY', 'structured_read_path_outside_snapshot'),
+                           ('PRIVATE_REPORT_QUERY_TOKEN_PATH_UUID_CANARY\0', 'structured_read_path_invalid')):
+            messages = fixture()
+            messages[1]['parts'][0]['state']['input']['filePath'] = path
+            cases.append((messages, code))
+        for messages, code in cases:
+            with self.subTest(code=code):
+                result = self.publication(messages)
+                self.assertEqual(result['error_codes'], [code])
+                self.assertIs(result['retryable'], False)
+
     def publication(self, messages):
         main = DRIVER["main"]
         def run(*_): return evaluate(messages)

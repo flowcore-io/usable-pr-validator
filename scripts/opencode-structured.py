@@ -154,6 +154,7 @@ def checked(messages, session, provider, model, files, eligible, root=None):
 def checked_fields(messages, session, provider, model, files, eligible, root=None, context=None):
     context = {} if context is None else context
     root = (root or Path.cwd()).resolve()
+    require(isinstance(messages, list) and bool(messages), "structured_messages_empty_or_invalid")
     user, *turns = messages
     context["stage"] = "user_header"
     require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns, "structured_user_identity")
@@ -245,7 +246,12 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                     raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
                         "stage": "read_evidence", "field": "read_path",
                         "read_status": state["status"], "input_shape": shape}})
-                path = (root / args["filePath"]).resolve().relative_to(root)
+                require("\0" not in args["filePath"], "structured_read_path_invalid")
+                resolved = (root / args["filePath"]).resolve()
+                try:
+                    path = resolved.relative_to(root)
+                except ValueError:
+                    raise EvidenceFailure("structured_read_path_outside_snapshot") from None
                 # Denied navigation attempts supply no evidence or snapshot content.
                 if (state["status"] == "error" and str(path) not in files
                         and (not (root / path).exists() or (root / path).is_dir()) and not state.get("output")):
