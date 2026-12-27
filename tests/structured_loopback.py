@@ -243,7 +243,7 @@ def probe(server):
                 assert tools[name]["properties"]["query"]["type"] == "string"
         assert not mcp_calls.exists()
     server.report = REPORT
-    Path("ledger").unlink()
+    Path("ledger").unlink(missing_ok=True)
     for server.target in (target, "fragment", *catalog.split()):
         replies.clear()
         try:
