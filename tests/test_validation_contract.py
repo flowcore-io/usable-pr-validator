@@ -59,7 +59,8 @@ class ValidationContractTests(unittest.TestCase):
                 code = self.ledger.main(["--required", str(required), "--ledger", str(ledger), "--diagnostics"])
             self.assertEqual(code, 1)
             self.assertEqual(json.loads(output.getvalue()), {"status": "incomplete", "missing_count": 1,
-                             "failed_count": 2, "invalid_input": True, "error_codes": ["invalid_invocation", "unknown"]})
+                             "failed_count": 2, "invalid_input": True, "error_codes": ["invalid_invocation", "unknown"],
+                             "input_shapes": ["unknown"]})
             self.assertNotIn(private_id, output.getvalue())
             self.assertNotIn("PRIVATE_CANARY", output.getvalue())
 

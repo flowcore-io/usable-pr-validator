@@ -143,6 +143,9 @@ def read_fragment(
     raise FragmentReadError("retry_exhausted")
 
 
+INPUT_SHAPES = {"nonobject", "missing_uuid", "extra_fields", "nonstring_uuid", "invalid_uuid"}
+
+
 def append_ledger(path, fragment_id, status, error=None, attempt_id=None, reason=None):
     if not path:
         return
@@ -154,6 +157,10 @@ def append_ledger(path, fragment_id, status, error=None, attempt_id=None, reason
         record["error"] = error
     if reason:
         record["denial_reason"] = reason
+    shape = os.environ.get("USABLE_FRAGMENT_INPUT_SHAPE")
+    if (safe_fragment_id == "invalid-input" and status == "failed"
+            and error == "validation_error" and shape in INPUT_SHAPES):
+        record["input_shape"] = shape
     encoded = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:

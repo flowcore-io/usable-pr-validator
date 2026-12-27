@@ -1,6 +1,8 @@
 """One isolated OpenCode session. Only the verified report leaves this process."""
 
 import base64
+import copy
+import runpy
 import json
 import os
 from pathlib import Path
@@ -12,8 +14,11 @@ import tempfile
 import urllib.request
 
 FORMAT = {"type": "json_schema", "retryCount": 0, "schema": {
-    "type": "object", "required": ["report"], "additionalProperties": False,
-    "properties": {"report": {"type": "string"}},
+    "type": "object", "required": ["report", "completion", "incompleteReason"], "additionalProperties": False,
+    "properties": {"report": {"type": "string"},
+                   "completion": {"type": "string", "enum": ["complete", "incomplete"]},
+                   "incompleteReason": {"type": "string", "enum": [
+                       "none", "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"]}},
 }}
 COMPETING = re.compile(r"PR Validation Report|Validation Outcome|Critical Issues|\b(?:PASS|FAIL)\b", re.I)
 
@@ -28,8 +33,82 @@ class IncompleteReport(ValueError):
     """Only a missing terminal response permits another whole-review attempt."""
 
 
+class CompletionPending(ValueError):
+    """Explicit zero-finding unfinished inspection, never a review verdict."""
+
+
+class SchemaReadRejected(ValueError):
+    """Pinned pre-execution rejection; no evidence from this attempt is accepted."""
+
+
 class EvidenceFailure(ValueError):
-    pass
+    def __init__(self, code, diagnostics=None):
+        super().__init__(code)
+        self.diagnostics = diagnostics
+
+
+def verdict_diagnostics(report):
+    """Only bounded counts and fixed section labels, never matched content."""
+    text = report[:1024 * 1024]
+    counts = {"outcome_sections": 0, "status_total": 0, "critical_total": 0,
+              "status_outcome": 0, "status_grounding": 0, "status_other": 0}
+    section = "other"
+    for line in text.splitlines():
+        if re.fullmatch(r"## Validation Outcome\s*", line):
+            section = "outcome"
+            counts["outcome_sections"] += 1
+        elif re.match(r"^## ", line):
+            section = "grounding" if re.fullmatch(r"## Grounding Status\s*", line) else "other"
+        match = VERDICT_FIELD.match(line)
+        if match and match[1].lower() == "status":
+            counts["status_total"] += 1
+            counts["status_" + section] += 1
+        elif match and match[1].lower() == "critical issues":
+            counts["critical_total"] += 1
+    return {"verdictShape": {**{key: min(value, 1000) for key, value in counts.items()},
+                              "truncated": len(report) > len(text)}}
+
+
+def read_error_category(state):
+    # Pinned Tool.InvalidArgumentsError's exact message framing. Do not infer
+    # schema rejection from empty input or arbitrary error substrings.
+    error = state.get("error")
+    if (state.get("status") == "error" and not state.get("output")
+            and isinstance(error, str) and len(error) <= 65536
+            and error.startswith("The read tool was called with invalid arguments: ")
+            and error.endswith(".\nPlease rewrite the input so it satisfies the expected schema.")):
+        return "schema_rejection"
+    return "unknown"
+
+
+def tool_diagnostics(part):
+    """Classify only the failed tool's error, not its output or arbitrary arguments."""
+    tool = part.get("tool")
+    kind = ("grounding" if tool == "grounding_fragment" else "search" if tool in DISCOVERY else
+            "read" if tool == "read" else "report" if tool == "StructuredOutput" else "other")
+    state = part.get("state", {})
+    error = state.get("error")
+    message = error[:65536] if isinstance(error, str) else ""
+    category = "other"
+    for label, pattern in (
+        ("invalid_request", r"-32602|invalid (?:grounding request|params|parameters|arguments)"),
+        ("permission", r"permission denied|forbidden|unauthorized|\bEACCES\b|\bEPERM\b"),
+        ("not_found", r"not found|\bENOENT\b"),
+        ("throttled", r"rate.limit|too many requests"),
+        ("timeout", r"timed? ?out|deadline exceeded"),
+        ("transport", r"ECONNREFUSED|ECONNRESET|ENOTFOUND|fetch failed|connection closed"),
+    ):
+        if re.search(pattern, message, re.I):
+            category = label
+            break
+    shape = "not_applicable"
+    if kind == "grounding":
+        args = state.get("input")
+        value = args.get("uuid") if isinstance(args, dict) and set(args) == {"uuid"} else None
+        shape = ("invalid" if not isinstance(value, str) or not UUID_TEXT.fullmatch(value) else
+                 "workspace_id" if value.lower() == os.environ.get("WORKSPACE_ID", "").lower() else "uuid")
+    return {"toolFailure": {"tool": kind, "category": category, "argument_shape": shape,
+                            "error_truncated": isinstance(error, str) and len(error) > len(message)}}
 
 
 def require(condition, code="structured_evidence_invalid"):
@@ -63,14 +142,45 @@ def checkout():
     return head, tree, files, eligible
 
 
+PROTOCOL_FIELDS = {
+    "info": "message_header", "id": "message_identity", "role": "role", "sessionID": "session_identity",
+    "parentID": "parent_identity", "providerID": "provider_identity", "modelID": "model_identity",
+    "time": "timing", "completed": "completion", "finish": "finish", "parts": "parts",
+    "messageID": "part_message_identity", "type": "part_type", "state": "tool_state",
+    "status": "tool_status", "tool": "tool_name", "text": "text_content", "input": "tool_input",
+    "filePath": "read_path", "output": "read_output",
+}
+PROTOCOL_STAGES = {"user_header", "message_ids", "assistant_header", "part_header", "tool_state",
+                   "text_content", "final_report", "read_evidence", "unknown"}
+
+
 def checked(messages, session, provider, model, files, eligible, root=None):
+    context = {"stage": "unknown"}
+    try:
+        return checked_fields(messages, session, provider, model, files, eligible, root, context)
+    except KeyError as exc:
+        # Never export arbitrary field names or values. This fixed mapping only
+        # identifies the expected protocol shape that could not be inspected.
+        key = exc.args[0] if exc.args and isinstance(exc.args[0], str) else None
+        stage = context["stage"] if context["stage"] in PROTOCOL_STAGES else "unknown"
+        raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
+            "stage": stage, "field": PROTOCOL_FIELDS.get(key, "other")}}) from None
+
+
+def checked_fields(messages, session, provider, model, files, eligible, root=None, context=None):
+    context = {} if context is None else context
     root = (root or Path.cwd()).resolve()
+    require(isinstance(messages, list) and bool(messages), "structured_messages_empty_or_invalid")
     user, *turns = messages
+    context["stage"] = "user_header"
     require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns, "structured_user_identity")
+    context["stage"] = "message_ids"
     require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
     inspected = False
+    schema_rejected = False
     failed_reads = set()
     for turn in turns:
+        context["stage"] = "assistant_header"
         info, parts = turn["info"], turn["parts"]
         require(info["sessionID"] == session and info["parentID"] == user["info"]["id"]
                 and info["role"] == "assistant" and not info.get("error")
@@ -78,38 +188,101 @@ def checked(messages, session, provider, model, files, eligible, root=None):
                 and info["time"]["completed"] and info["finish"] in ("stop", "tool-calls"), "structured_turn_identity")
         calls = []
         for part in parts:
+            context["stage"] = "part_header"
             require(part["messageID"] == info["id"] and part["sessionID"] == session, "structured_part_identity")
             if part["type"] == "tool":
+                context["stage"] = "tool_state"
                 if (part["state"]["status"] != "completed" and
                         not (part["tool"] == "read" and part["state"]["status"] == "error")):
                     kind = ("read" if part["tool"] == "read" else "discovery" if part["tool"] in DISCOVERY
                             else "report" if part["tool"] == "StructuredOutput" else "other")
                     code = "structured_" + kind + "_error" if part["state"]["status"] == "error" else "structured_tool_incomplete"
-                    raise EvidenceFailure(code)
+                    raise EvidenceFailure(code, tool_diagnostics(part))
                 calls.append(part)
             if part["type"] == "text":
+                context["stage"] = "text_content"
                 require(not COMPETING.search(part["text"]), "structured_competing_prose")
+        context["stage"] = "final_report"
         if turn is turns[-1]:
             require(not failed_reads, "structured_read_error")
-            if "structured" not in info and not calls:
+            if "structured" not in info:
+                require(not schema_rejected, "structured_read_error")
+                require(all(call["tool"] in DISCOVERY or call["tool"] in ("read", "StructuredOutput")
+                            for call in calls), "structured_tool_unapproved")
+                require(not any(call["tool"] == "read" and call["state"]["status"] == "error"
+                                for call in calls), "structured_read_error")
+                # A tool turn is not a terminal structured answer. Retry a whole
+                # isolated review through the existing bounded missing-output path;
+                # never recover a verdict from tool input or accept this attempt.
                 raise IncompleteReport()
             obj = info["structured"]
-            require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str), "structured_final_object")
-            require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
+            require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason"} and isinstance(obj["report"], str), "structured_final_object")
+            require((inspected or schema_rejected) and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                     and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
             for field, label in (("status", "status"), ("critical issues", "critical")):
                 count = fields.count(field)
-                require(count > 0, "structured_verdict_" + label + "_missing")
-                require(count == 1, "structured_verdict_" + label + "_duplicate")
+                if count != 1:
+                    suffix = "missing" if count == 0 else "duplicate"
+                    raise EvidenceFailure("structured_verdict_" + label + "_" + suffix,
+                                          verdict_diagnostics(obj["report"]))
             require(len(fields) == 2, "structured_verdict_fields_extra")
-            return obj["report"]
+            # Parse before considering recovery: malformed reports and complete
+            # FAIL/0 decisions are never reclassified as unfinished transport.
+            parser = runpy.run_path(str(Path(__file__).with_name("parse-validation-report.py")))
+            try:
+                outcome = parser["parse_report"](obj["report"])
+            except ValueError:
+                raise EvidenceFailure("structured_completion_invalid") from None
+            state, reason = obj["completion"], obj["incompleteReason"]
+            require(isinstance(state, str) and isinstance(reason, str), "structured_completion_invalid")
+            if state == "complete":
+                require(reason == "none", "structured_completion_invalid")
+                if schema_rejected:
+                    # A genuine complete FAIL remains terminal, never retried.
+                    if outcome["status"] == "failed":
+                        require(inspected, "structured_read_error")
+                        return obj["report"]
+                    require(outcome["critical_issues"] == 0, "structured_read_error")
+                    raise SchemaReadRejected()
+                return obj["report"]
+            require(state == "incomplete" and reason in {
+                "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"},
+                "structured_completion_invalid")
+            require(outcome["status"] == "failed" and outcome["critical_issues"] == 0,
+                    "structured_completion_invalid")
+            if reason == "inspection_pending":
+                if schema_rejected:
+                    raise SchemaReadRejected()
+                raise CompletionPending()
+            raise EvidenceFailure("structured_review_incomplete")
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
+        context["stage"] = "read_evidence"
         for call in calls:
             require(call["tool"] in DISCOVERY or call["tool"] == "read", "structured_tool_unapproved")
             if call["tool"] == "read":
                 state = call["state"]
-                path = (root / state["input"]["filePath"]).resolve().relative_to(root)
+                args = state["input"]
+                # OpenCode1.18.17 retains pending/invalid args on tool errors.
+                # Never infer the intended path from error text or a later read.
+                shape = ("nonobject" if not isinstance(args, dict) else
+                         "empty" if not args else
+                         "missing_path" if "filePath" not in args else
+                         "invalid_path" if not isinstance(args["filePath"], str) or not args["filePath"].strip() else None)
+                if (shape == "empty" and read_error_category(state) == "schema_rejection"):
+                    schema_rejected = True
+                    continue
+                if shape:
+                    raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
+                        "stage": "read_evidence", "field": "read_path",
+                        "read_status": state["status"], "input_shape": shape,
+                        "error_category": read_error_category(state)}})
+                require("\0" not in args["filePath"], "structured_read_path_invalid")
+                resolved = (root / args["filePath"]).resolve()
+                try:
+                    path = resolved.relative_to(root)
+                except ValueError:
+                    raise EvidenceFailure("structured_read_path_outside_snapshot") from None
                 # Denied navigation attempts supply no evidence or snapshot content.
                 if (state["status"] == "error" and str(path) not in files
                         and (not (root / path).exists() or (root / path).is_dir()) and not state.get("output")):
@@ -311,7 +484,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def run(config, provider, model, prompt, scratch, diagnostic=None):
+def run_attempt(config, provider, model, prompt, scratch, diagnostic=None):
     diagnostic = {} if diagnostic is None else diagnostic
     diagnostic["phase"] = "checkout"
     head, tree, files, eligible = checkout()
@@ -373,7 +546,10 @@ def run(config, provider, model, prompt, scratch, diagnostic=None):
         require(re.fullmatch("ses_[a-zA-Z0-9]+", session))
         discovery = ("Only inspect the catalog. Never invoke search or grounding tools."
                      if catalog_only else
-                     "Use Usable search for discovery and grounding_fragment for additional UUID reads "
+                     "Use Usable search for discovery and grounding_fragment with exactly {uuid: FRAGMENT_UUID} "
+                     "for additional reads. Use only verified 36-character fragment UUIDs (version 1-8, RFC variant), "
+                     "never titles, URLs, workspace IDs, query text or placeholders. Invalid calls block grounding; "
+                     "required sources are already prefetched. Use these tools "
                      "instead of invoking a shell.")
         prompt += f"""
 
@@ -382,6 +558,21 @@ HEAD {head}, tree {tree}, and both comparison refs before this request.
 Your working directory is a snapshot of approved tracked files from that commit.
 Use this identity in place of a shell command. Inspect relevant changed files and
 surrounding code with read before reporting. {discovery}
+The pinned read tool requires JSON arguments with filePath (a nonempty absolute
+file path). Optional offset and limit are nonnegative integer line counts.
+Use filePath, not path, paths, filename or a shell command. Read only approved
+tracked files in this snapshot; directory listings do not count as inspection.
+A rejected read is not evidence. For a known approved file, issue a corrected
+read with filePath and obtain successful nonempty numbered output before reporting.
+Never infer a missing path from an error or claim a failed read inspected a file.
+This is an authorized noninteractive review. Complete the assigned stage without
+asking the user to proceed. StructuredOutput also requires completion and incompleteReason.
+Use completion=complete and incompleteReason=none only after finishing all relevant
+inspection. A completed FAIL, including zero critical issues, is a final decision.
+If relevant inspection is unfinished but approved reads remain available, submit
+completion=incomplete, incompleteReason=inspection_pending, with a FAIL/0 report.
+Use access_denied, budget_exhausted or grounding_unavailable for those real blockers;
+they are terminal. Never label a finding, disagreement or denied tool as inspection_pending.
 Submit the entire final Markdown answer in StructuredOutput.report, starting
 with # PR Validation Report. Do not repeat a verdict outside that field.
 Put Status and Critical Issues only in ## Validation Outcome, using exactly one
@@ -402,13 +593,16 @@ or a Grounding Status section; the action supplies grounding status."""
             diagnostic["phase"] = "stream"
             messages = collect(stream, session, prompt)
         diagnostic["phase"] = "verify"
+        if catalog_only:
+            # Forbidden catalog-only calls remain terminal even when the model
+            # labels its inspection incomplete.
+            require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
+                        for part in message["parts"] if part["type"] == "tool"))
         report = checked(messages, session, provider, model, files, eligible, review)
         if catalog_only:
             # Require independent evidence of both names in the provider's
             # response. Neither the prompt nor the synthetic file lists them.
             require(all(name in report for name in DISCOVERY if name.startswith("usable_")))
-            require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
-                        for part in message["parts"] if part["type"] == "tool"))
         return report
     finally:
         try:
@@ -422,6 +616,38 @@ or a Grounding Status section; the action supplies grounding status."""
         except Exception:
             diagnostic["phase"] = "cleanup"
             raise
+
+
+def run(config, provider, model, prompt, scratch, diagnostic=None):
+    # At most one fresh, same-model review for explicitly unfinished inspection.
+    # The caller's hard timeout covers both sessions; no fallback is requested.
+    def require_grounding():
+        ledger = os.environ.get("USABLE_GROUNDING_LEDGER")
+        if ledger:
+            checker = runpy.run_path(str(Path(__file__).with_name("check-grounding-ledger.py")))
+            result = checker["evaluate"](os.environ.get("USABLE_REQUIRED_FRAGMENTS_FILE",
+                                                      "/tmp/usable-required-fragments.txt"), ledger)
+            require(result["status"] != "incomplete", "structured_grounding_incomplete")
+
+    retries = os.environ.get("MAX_RETRIES", "2")
+    require(isinstance(retries, str) and re.fullmatch(r"[0-9]{1,3}", retries), "structured_completion_invalid")
+    attempts = 1 + min(1, int(retries))
+    for attempt in range(attempts):
+        directory = scratch / ("completion-%s" % attempt)
+        directory.mkdir()
+        try:
+            report = run_attempt(copy.deepcopy(config), provider, model, prompt, directory, diagnostic)
+            require_grounding()
+            return report
+        except (CompletionPending, SchemaReadRejected):
+            require_grounding()
+            if attempt + 1 == attempts:
+                raise EvidenceFailure("structured_review_incomplete") from None
+            prompt += ("\nAction-owned completion recovery: the prior isolated attempt declared unfinished "
+                       "inspection or had a positively identified pre-execution read schema rejection. No prior "
+                       "evidence is accepted. Finish the entire assigned stage now with fresh "
+                       "successful approved reads. Do not request permission or infer any prior inspection. "
+                       "Preserve genuine findings and report complete FAIL when warranted.\n")
 
 
 def main():
@@ -443,6 +669,8 @@ def main():
         error = {"name": "StructuredOutputError", "data": {"isRetryable": True}}
     except EvidenceFailure as exc:
         error = {"name": "StructuredOutputError", "data": {"isRetryable": False, "code": exc.args[0]}}
+        if exc.diagnostics:
+            error["data"].update(exc.diagnostics)
     except Exception as exc:
         # Checkout, permissions, integrity and local configuration errors
         # cannot be repaired by switching to the fallback model.

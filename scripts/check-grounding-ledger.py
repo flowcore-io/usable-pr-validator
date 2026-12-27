@@ -12,6 +12,7 @@ UUID_PATTERN = re.compile(
 ERROR_CODES = {"invalid_invocation", "validation_error", "local_io_error", "response_too_large",
                "invalid_content_length", "malformed_json", "redirect_refused", "protocol_error",
                "network_error", "retry_exhausted"}
+INPUT_SHAPES = {"nonobject", "missing_uuid", "extra_fields", "nonstring_uuid", "invalid_uuid"}
 DENIAL_REASONS = {"permission_denied", "oversized", "unknown_json", "non_json_or_unreadable"}
 
 
@@ -87,8 +88,10 @@ def _records(path):
         safe_error = error if isinstance(error, str) and (error in ERROR_CODES or re.fullmatch(r"http_[1-5][0-9]{2}", error)) else "unknown"
         reason = record.get("denial_reason")
         safe_reason = reason if isinstance(reason, str) and reason in DENIAL_REASONS else "unknown"
+        shape = record.get("input_shape")
+        safe_shape = shape if isinstance(shape, str) and shape in INPUT_SHAPES else "unknown"
         records.append({"fragment_id": fragment_id.lower(), "status": status, "attempt_id": attempt_id,
-                        "error": safe_error, "denial_reason": safe_reason})
+                        "error": safe_error, "denial_reason": safe_reason, "input_shape": safe_shape})
     return records
 
 
@@ -141,6 +144,9 @@ def main(argv=None):
                       "failed_count": len(result["failed_attempts"]),
                       "invalid_input": "invalid-input" in result["failed_attempts"],
                       "error_codes": sorted({r["error"] for r in records if r["status"] == "failed"})}
+            malformed = [r for r in records if r["fragment_id"] == "invalid-input" and r["status"] == "failed"]
+            if malformed:
+                result["input_shapes"] = sorted({r["input_shape"] for r in malformed})
             denied = [r for r in records if r["status"] == "failed" and r["error"] == "http_403"]
             if denied:
                 result["denial_reasons"] = sorted({r["denial_reason"] for r in denied})
