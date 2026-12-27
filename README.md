@@ -1352,3 +1352,14 @@ both synthetic routes. Its test-program alarm is120seconds for the expanded matr
 production review deadlines and model choices are unchanged. This protocol does
 not certify model assertions or prove that a historical premature stop is fixed;
 consumer hosted verification remains necessary after independent immutable review.
+
+
+Required sources prefetched by the action have stable per-run `required_N`
+reference labels. Structured grounding calls may select exactly one `reference`
+from the verified catalog instead of reproducing its UUID. The adapter resolves
+only declared sources with complete prefetch evidence and invokes the same
+workspace-scoped reader; it never substitutes IDs for malformed `uuid` calls.
+Additional discovered sources retain exact UUID reads. Invalid selectors and all
+retrieval failures remain blocking ledger failures. The reference is a selector,
+not evidence of successful retrieval. Search failures additionally publish only
+fixed query-shape, error-encoding and allowlisted JSON-RPC code categories.

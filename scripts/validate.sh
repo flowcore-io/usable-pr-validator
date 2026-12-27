@@ -380,7 +380,7 @@ generate_diff_summary() {
 # - Fast execution (no external process spawning per placeholder)
 grounding_read_instruction() {
   if [ "${PROVIDER:-}" = opencode ] && [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ]; then
-    printf '%s\n' 'Call grounding_fragment with exactly {"uuid":"FRAGMENT_UUID"} using a verified fragment UUID. Do not invoke python, a shell, or pass a command, URL, title, query or workspace ID as uuid.'
+    printf '%s\n' 'For a prefetched required source call grounding_fragment with exactly {"reference":"required_N"}, copying its Required reference label. For an additionally discovered source use exactly {"uuid":"FRAGMENT_UUID"} with its verified fragment UUID. Do not invoke python, a shell, or pass a command, URL, title, query or workspace ID as uuid.'
   else
     printf '%s\n' "\`python3 ${SCRIPT_DIR}/scripts/read-usable-fragment.py FRAGMENT_UUID\`"
   fi

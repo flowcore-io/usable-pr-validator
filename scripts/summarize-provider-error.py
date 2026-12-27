@@ -168,6 +168,13 @@ def _verification_diagnostics(data: dict[str, Any], code: str | None) -> dict[st
             and failure["argument_shape"] in {"not_applicable", "invalid", "workspace_id", "uuid"}
             and type(failure["error_truncated"]) is bool):
         safe["tool_failure"] = failure
+    search = data.get("searchFailure")
+    if (code == "structured_discovery_error" and isinstance(search, dict)
+            and set(search) == {"query_shape", "error_encoding", "rpc_code"}
+            and isinstance(search["query_shape"], str) and search["query_shape"] in {"nonobject", "missing", "nonstring", "empty", "present"}
+            and isinstance(search["error_encoding"], str) and search["error_encoding"] in {"absent", "text", "object", "array", "scalar"}
+            and isinstance(search["rpc_code"], str) and search["rpc_code"] in {"absent", "other", "-32600", "-32601", "-32602", "-32603"}):
+        safe["search_failure"] = search
     failure = data.get("protocolFailure")
     if (code == "structured_message_field_missing" and isinstance(failure, dict)
             and (set(failure) == {"stage", "field"} or (

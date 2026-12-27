@@ -19,6 +19,30 @@ TOOL = {"name": "fragment", "description": "Read one full Usable fragment in the
                         "required": ["uuid"], "additionalProperties": False}}
 
 
+def required_references():
+    path = os.environ.get("USABLE_REQUIRED_FRAGMENTS_FILE")
+    if not path:
+        return {}
+    checker = runpy.run_path(str(Path(__file__).with_name("check-grounding-ledger.py")))
+    ids = checker["_required"](path)
+    if not ids:
+        return {}
+    ledger = os.environ.get("USABLE_GROUNDING_LEDGER", "/tmp/usable-grounding-ledger.jsonl")
+    if checker["evaluate"](path, ledger)["status"] != "complete":
+        raise ValueError("Required references need verified prefetch")
+    return {"required_%s" % (i + 1): value for i, value in enumerate(ids)}
+
+
+REFERENCES = required_references()
+if REFERENCES:
+    TOOL["description"] += " For a prefetched required source use its Required reference instead of copying a UUID."
+    TOOL["inputSchema"]["properties"]["reference"] = {
+        "type": "string", "enum": list(REFERENCES),
+        "description": "Exact Required reference from the action-owned prefetched source heading."}
+    TOOL["inputSchema"]["required"] = []
+    TOOL["inputSchema"]["oneOf"] = [{"required": ["uuid"]}, {"required": ["reference"]}]
+
+
 def respond(method, params):
     if method == "initialize":
         return {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
@@ -27,6 +51,10 @@ def respond(method, params):
         return {"tools": [TOOL]}
     if method == "tools/call" and params.get("name") == TOOL["name"]:
         args = params.get("arguments", {})
+        selected = (isinstance(args, dict) and set(args) == {"reference"}
+                    and isinstance(args["reference"], str) and args["reference"] in REFERENCES)
+        if selected:
+            args = {"uuid": REFERENCES[args["reference"]]}
         reason = ("nonobject" if not isinstance(args, dict) else
                   "missing_uuid" if "uuid" not in args else
                   "extra_fields" if set(args) != {"uuid"} else

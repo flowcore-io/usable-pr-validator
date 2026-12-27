@@ -91,8 +91,26 @@ def tool_diagnostics(part):
         value = args.get("uuid") if isinstance(args, dict) and set(args) == {"uuid"} else None
         shape = ("invalid" if not isinstance(value, str) or not UUID_TEXT.fullmatch(value) else
                  "workspace_id" if value.lower() == os.environ.get("WORKSPACE_ID", "").lower() else "uuid")
-    return {"toolFailure": {"tool": kind, "category": category, "argument_shape": shape,
+    result = {"toolFailure": {"tool": kind, "category": category, "argument_shape": shape,
                             "error_truncated": isinstance(error, str) and len(error) > len(message)}}
+
+    if kind == "search":
+        args = state.get("input")
+        query = args.get("query") if isinstance(args, dict) else None
+        query_shape = ("nonobject" if not isinstance(args, dict) else "missing" if "query" not in args else
+                       "nonstring" if not isinstance(query, str) else "empty" if not query.strip() else "present")
+        encoding = "absent" if not message else "text"
+        rpc = "absent"
+        try:
+            parsed = json.loads(message)
+            encoding = "object" if isinstance(parsed, dict) else "array" if isinstance(parsed, list) else "scalar"
+            if isinstance(parsed, dict):
+                code = parsed.get("code")
+                rpc = str(code) if type(code) is int and code in {-32600, -32601, -32602, -32603} else "other"
+        except (ValueError, RecursionError):
+            pass
+        result["searchFailure"] = {"query_shape": query_shape, "error_encoding": encoding, "rpc_code": rpc}
+    return result
 
 
 def require(condition, code="structured_evidence_invalid"):
@@ -479,7 +497,7 @@ def run_attempt(config, provider, model, prompt, scratch, diagnostic=None):
         sys.executable, "-I", str(Path(__file__).with_name("fragment-tool.py"))]}
     # The reviewed checkout cannot inject configuration or inherit runner credentials.
     keys = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY",
-            "MCP_SECRET_NAME", "WORKSPACE_ID", "USABLE_GROUNDING_LEDGER",
+            "MCP_SECRET_NAME", "WORKSPACE_ID", "USABLE_GROUNDING_LEDGER", "USABLE_REQUIRED_FRAGMENTS_FILE",
             os.environ.get("MCP_SECRET_NAME", "USABLE_API_TOKEN"), provider.upper() + "_API_KEY")
     env = {key: os.environ[key] for key in keys if key in os.environ}
     if catalog_only:

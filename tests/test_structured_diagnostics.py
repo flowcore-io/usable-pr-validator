@@ -32,6 +32,24 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(result['error_codes'], [code])
                 self.assertIs(result['retryable'], False)
 
+    def test_search_input_diagnostics_are_bounded_and_fail_closed(self):
+        for args, shape in [(None,'nonobject'), ({},'missing'), ({'query':12},'nonstring'),
+                            ({'query':' '},'empty'), ({'query':PRIVATE},'present')]:
+            data = fixture()
+            part = data[1]['parts'][0]
+            part.update(tool='usable_search-memory-fragments')
+            part['state'].update(status='error', input=args, error=json.dumps({'code':-32602,'private':PRIVATE}))
+            result = self.publication(data)
+            self.assertIs(result['retryable'],False)
+            self.assertEqual(result['verification_diagnostics'][0]['search_failure'],
+                {'query_shape':shape,'error_encoding':'object','rpc_code':'-32602'})
+        for key in ['query_shape','error_encoding','rpc_code']:
+            shape={'query_shape':'present','error_encoding':'text','rpc_code':'absent'}
+            shape[key]=PRIVATE
+            result=self.cli(json.dumps({'type':'error','error':{'name':'StructuredOutputError','data':{
+                'code':'structured_discovery_error','isRetryable':False,'searchFailure':shape}}}))
+            self.assertNotIn('verification_diagnostics',result)
+
     def publication(self, messages):
         main = DRIVER["main"]
         def run(*_): return evaluate(messages)

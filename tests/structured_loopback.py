@@ -51,6 +51,8 @@ class Fixture(BaseHTTPRequestHandler):
                     args["filePath"] = "apps/web/src/app/services"
                 else:
                     args["offset"] = 10000
+            if read and self.server.target == "required_reference":
+                name, args = "grounding_fragment", {"reference": "required_1"}
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -257,6 +259,32 @@ def probe(server):
     print("Catalog-only mode verified names and blocked both search and fragment reads")
     del os.environ["OPENCODE_CATALOG_ONLY"]
     server.catalog_only = False
+    # Independent selector test: no provider token is available, so the actual
+    # reader must reject retrieval but retain the selected verified source ID.
+    # This proves client schema transformation/argument mapping, not API success.
+    identity = "11111111-1111-4111-8111-111111111111"
+    required = Path(os.environ["USABLE_REQUIRED_FRAGMENTS_FILE"])
+    required.write_text(identity + "\n")
+    server.target = "required_reference"
+    for model in MODELS:
+        Path("ledger").write_text(json.dumps({"fragment_id": identity, "status": "success"}) + "\n")
+        seen.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect the required source by required_1.", Path(tmp))
+        except driver["EvidenceFailure"]:
+            records = [json.loads(line) for line in Path("ledger").read_text().splitlines()]
+            assert any(r["fragment_id"] == identity and r["status"] == "failed" for r in records)
+            assert not any(r["fragment_id"] == "invalid-input" for r in records)
+            advertised = seen[0][1]["grounding_fragment"]
+            assert advertised["properties"]["reference"]["enum"] == ["required_1"]
+            assert advertised["oneOf"] == [{"required": ["uuid"]}, {"required": ["reference"]}]
+        else:
+            raise AssertionError("Unconfigured reader accepted source retrieval")
+        print(model, "verified bound required reference and failed retrieval stays blocking")
+    required.write_text("")
+    Path("ledger").unlink(missing_ok=True)
+    server.target = target
     server.reject = True
     summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
     try:

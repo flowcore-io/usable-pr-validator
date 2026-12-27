@@ -86,6 +86,33 @@ class FragmentSchemaTests(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout)['input_shapes'], ['unknown'])
                 self.assertNotIn(CANARY, result.stdout + result.stderr)
 
+    def test_required_reference_is_bound_to_verified_prefetch_and_reader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            required, ledger = Path(tmp)/'required', Path(tmp)/'ledger'
+            required.write_text(UUID+'\n')
+            ledger.write_text(json.dumps({'fragment_id':UUID,'status':'success'})+'\n')
+            with patch.dict(__import__('os').environ, USABLE_REQUIRED_FRAGMENTS_FILE=str(required),
+                            USABLE_GROUNDING_LEDGER=str(ledger)):
+                adapter = runpy.run_path(str(ROOT/'scripts/fragment-tool.py'))
+            schema = adapter['TOOL']['inputSchema']
+            self.assertEqual(schema['properties']['reference']['enum'], ['required_1'])
+            for args in ({'reference':'required_1'}, {'uuid':UUID}):
+                with patch.object(adapter['subprocess'], 'run') as call:
+                    call.return_value.returncode=0; call.return_value.stdout='full source fixture'
+                    self.assertFalse(adapter['respond']('tools/call',{'name':'fragment','arguments':args})['isError'])
+                    self.assertEqual(call.call_args.args[0][-1], UUID)
+            for args in ({'reference':'required_2'}, {'reference':CANARY}, {'reference':1},
+                         {'reference':'required_1','uuid':UUID}):
+                with patch.object(adapter['subprocess'], 'run') as call:
+                    call.return_value.returncode=1; call.return_value.stdout=''
+                    self.assertTrue(adapter['respond']('tools/call',{'name':'fragment','arguments':args})['isError'])
+                    self.assertEqual(call.call_args.args[0][-1], '')
+            ledger.write_text(json.dumps({'fragment_id':'invalid-input','status':'failed'})+'\n')
+            with patch.dict(__import__('os').environ, USABLE_REQUIRED_FRAGMENTS_FILE=str(required),
+                            USABLE_GROUNDING_LEDGER=str(ledger)):
+                with self.assertRaisesRegex(ValueError,'verified prefetch'):
+                    runpy.run_path(str(ROOT/'scripts/fragment-tool.py'))
+
     def test_missing_arguments_uses_same_failed_ledger_path(self):
         with patch.object(TOOL['subprocess'], 'run') as call:
             call.return_value.returncode = 1

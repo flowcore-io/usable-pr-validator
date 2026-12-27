@@ -49,7 +49,7 @@ def main(argv=None):
 
     sections = []
     token = reader.configured_token()
-    for fragment_id in fragment_ids:
+    for reference_index, fragment_id in enumerate(fragment_ids, 1):
         attempt_id = str(uuid.uuid4())
         reader.append_ledger(args.ledger, fragment_id, "pending", attempt_id=attempt_id)
         try:
@@ -64,6 +64,7 @@ def main(argv=None):
             "\n".join(
                 [
                     f"## {fragment['title']}",
+                    f"- Required reference: required_{reference_index}",
                     f"- Fragment ID: `{fragment['id']}`",
                     f"- Workspace ID: `{fragment['workspaceId']}`",
                     f"- Updated: `{fragment['updatedAt'] or 'unknown'}`",
