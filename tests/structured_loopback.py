@@ -40,7 +40,10 @@ class Fixture(BaseHTTPRequestHandler):
             recover = getattr(self.server, "recover_read", False)
             read = tool_replies < (2 if recover else 1)
             name = "read" if read else "StructuredOutput"
-            args = {"filePath": self.server.target} if read else {"report": self.server.report}
+            args = {"filePath": self.server.target} if read else {"report": self.server.report, "completion": "complete", "incompleteReason": "none"}
+            if not read and getattr(self.server, "incomplete_reports", 0):
+                self.server.incomplete_reports -= 1
+                args.update(completion="incomplete", incompleteReason="inspection_pending")
             if recover and read and tool_replies == 0:
                 if recover == "missing":
                     args["filePath"] = "does-not-exist.txt"
@@ -48,6 +51,8 @@ class Fixture(BaseHTTPRequestHandler):
                     args["filePath"] = "apps/web/src/app/services"
                 else:
                     args["offset"] = 10000
+            if read and self.server.target == "required_reference":
+                name, args = "grounding_fragment", {"reference": "required_1"}
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -135,6 +140,8 @@ def probe(server):
     separator_lookalike = target.replace("/", "\\")
     Path(separator_lookalike).write_text("DENIED_READ_CANARY")
     os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
+    Path("required").write_text("")
+    os.environ["USABLE_REQUIRED_FRAGMENTS_FILE"] = str(Path.cwd() / "required")
     mcp_calls = Path.cwd() / "mcp-calls"
     for model in MODELS:
         replies.clear()
@@ -156,6 +163,12 @@ def probe(server):
                 assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
+            advertised = tools["grounding_fragment"]
+            expected = runpy.run_path(str(ROOT / "scripts/fragment-tool.py"))["TOOL"]["inputSchema"]
+            assert advertised["required"] == ["uuid"]
+            assert advertised["additionalProperties"] is False
+            assert advertised["properties"]["uuid"] == expected["properties"]["uuid"]
+
         print(model, "verified read, schema and FAIL/0")
         for recovery in ("offset", "missing", "directory"):
             replies.clear()
@@ -171,6 +184,31 @@ def probe(server):
             finally:
                 server.recover_read = False
             print(model, "verified", recovery, "read recovery without changing FAIL/0")
+    # These are real pinned-client sessions, but local synthetic model output.
+    for model in MODELS:
+        server.target, server.report = target, REPORT
+        server.incomplete_reports = 1
+        seen.clear()
+        replies.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        assert result == REPORT and parse(result)["status"] == "failed"
+        assert len(seen) == 4 and len(replies) == 2
+        assert all("SYNTHETIC_READ_CANARY" in value for value in replies)
+        print(model, "verified explicit incomplete then fresh complete FAIL/0")
+        server.incomplete_reports = 2
+        seen.clear()
+        replies.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert len(seen) == 4 and len(replies) == 2
+        else:
+            raise AssertionError("Incomplete review accepted after exhaustion")
+        print(model, "verified completion exhaustion remains terminal")
+    server.incomplete_reports = 0
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()
@@ -184,6 +222,10 @@ def probe(server):
             print("Rejected unsupported evidence:", server.target)
         else:
             raise AssertionError("Uninspected report accepted")
+    # The prior negative grounding test deliberately poisoned its invocation's
+    # ledger. Start the independent catalog scenario with its own empty ledger;
+    # never clear a ledger inside run() or completion recovery.
+    Path("ledger").unlink(missing_ok=True)
     # Catalog-only sessions must expose both schemas but never run discovery.
     os.environ["OPENCODE_CATALOG_ONLY"] = "true"
     server.target = target
@@ -203,7 +245,7 @@ def probe(server):
                 assert tools[name]["properties"]["query"]["type"] == "string"
         assert not mcp_calls.exists()
     server.report = REPORT
-    Path("ledger").unlink()
+    Path("ledger").unlink(missing_ok=True)
     for server.target in (target, "fragment", *catalog.split()):
         replies.clear()
         try:
@@ -217,6 +259,32 @@ def probe(server):
     print("Catalog-only mode verified names and blocked both search and fragment reads")
     del os.environ["OPENCODE_CATALOG_ONLY"]
     server.catalog_only = False
+    # Independent selector test: no provider token is available, so the actual
+    # reader must reject retrieval but retain the selected verified source ID.
+    # This proves client schema transformation/argument mapping, not API success.
+    identity = "11111111-1111-4111-8111-111111111111"
+    required = Path(os.environ["USABLE_REQUIRED_FRAGMENTS_FILE"])
+    required.write_text(identity + "\n")
+    server.target = "required_reference"
+    for model in MODELS:
+        Path("ledger").write_text(json.dumps({"fragment_id": identity, "status": "success"}) + "\n")
+        seen.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect the required source by required_1.", Path(tmp))
+        except driver["EvidenceFailure"]:
+            records = [json.loads(line) for line in Path("ledger").read_text().splitlines()]
+            assert any(r["fragment_id"] == identity and r["status"] == "failed" for r in records)
+            assert not any(r["fragment_id"] == "invalid-input" for r in records)
+            advertised = seen[0][1]["grounding_fragment"]
+            assert advertised["properties"]["reference"]["enum"] == ["required_1"]
+            assert advertised["oneOf"] == [{"required": ["uuid"]}, {"required": ["reference"]}]
+        else:
+            raise AssertionError("Unconfigured reader accepted source retrieval")
+        print(model, "verified bound required reference and failed retrieval stays blocking")
+    required.write_text("")
+    Path("ledger").unlink(missing_ok=True)
+    server.target = target
     server.reject = True
     summarize = runpy.run_path(str(ROOT / "scripts/summarize-provider-error.py"))["summarize"]
     try:
@@ -242,7 +310,7 @@ if __name__ == "__main__":
     os.environ.clear()
     os.environ.update(safe)
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(60)
+    signal.alarm(120)
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as work:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         old = Path.cwd()

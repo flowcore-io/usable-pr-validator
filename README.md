@@ -194,6 +194,8 @@ The CLI validation path also logs the existing content-free grounding diagnostic
 
 The diagnostic fallback distinguishes UUID presence in search text or prefetched grounding text from a structured result ID. These text labels do not establish fragment identity, workspace membership or permission to read it. Scans are bounded; an unmatched ID may be outside the scanned text.
 
+A terminal tool turn without the required structured answer is incomplete output, including when a `StructuredOutput` tool input exists. It is never treated as a report. The existing bounded retry starts a fresh isolated review; it does not resume or accept partial evidence. Unresolved failed reads still block before this classification. Other missing protocol fields fail closed with the fixed `structured_message_field_missing` code, without exposing field names or transcript values. Explicit malformed answers, identity/tool/read mismatches and grounding failures remain blocking. This handles a reproducible verifier `KeyError`; redacted historical failure metadata alone does not prove which field was absent in a particular hosted run.
+
 For an offline adapter check, run `python3 tests/structured_loopback.py` with OpenCode 1.18.17 on PATH. The probe uses a temporary Git fixture, synthetic catalog and loopback provider responses. It does not certify hosted provider compatibility.
 
 For a bounded live check on an authorized same-repository PR, include `<!-- verify-structured-openrouter -->` in the PR body before opening or synchronizing it. Remove the marker after the check to avoid repeat calls. The two **Structured compatibility** jobs run the validation driver separately for Haiku 4.5 and GPT-5 mini on an isolated synthetic Git change. They require successful execution, one verified changed-file read, both scoped search function names in the private report, and PASS with zero critical issues. Each job has a three-minute validation budget and disables action retries and fallback. The configured workspace exposes tool schemas only. Any permission request stops the review. No report is posted or uploaded. The fixture tests transport compatibility. It does not assess the PR or verify access to fragment content. The three legacy integration jobs use the default CLI settings and tolerate action failures.
@@ -858,6 +860,52 @@ contain no rejected content and do not change retry or acceptance policy.
 Unexpected local failures also expose allowlisted phase and exception-category
 labels, never exception messages, field names, paths or response bodies. They remain
 terminal; the labels identify the last operation attempted, not a proven root cause.
+Structured verifier failures additionally carry `verification_diagnostics`, at most
+four allowlisted records per metadata event. Verdict-shape records contain counts
+(capped at1,000) for status/critical fields and status locations (outcome, grounding,
+other), plus a truncation flag; scans stop at1,048,576 characters. Tool-failure
+records contain a fixed tool category, an error-string pattern category, grounding
+argument shape (UUID/workspace-ID/invalid), and a truncation flag. Error-string
+classification scans at most65,536 characters and is only a diagnostic hint, not
+proof of an HTTP cause or input to retry/acceptance decisions. Missing expected
+protocol fields also publish a fixed inspection stage and allowlisted field category
+(e.g. assistant-header/completion or read-evidence/read-path). Unknown KeyError keys
+map to `other`; exception names/values and arbitrary object keys are never copied.
+The context is per invocation, not global. A second strict
+publication allowlist rejects unknown keys, prose, invalid enum values and
+unbounded counts. Queries, error messages, report text, filenames, URLs and UUIDs
+are never exported. Valid FAIL/0, one terminal verdict, successful approved reads,
+discovery, grounding and retry/fallback policies are unchanged.
+
+Failed structured attempts are **not durably retained**. Session events are held
+in memory; the OpenCode snapshot/cache/database live in a TemporaryDirectory that
+is removed on return or exception. The shell truncates private stdout/stderr for
+each attempt and removes its mode700 directory on exit. Only checked final reports
+(or action-generated error metadata) can become artifacts. Encrypted final-report
+export does not capture rejected attempts. The former “retained privately” log
+message was misleading; operational logs now call the output ephemeral. The safe
+metadata is emitted for each failed attempt before fallback can overwrite files.
+
+For Ops PR142 run52115330263, the primary duplicate-status error and configured
+fallback discovery-tool error are confirmed publicly, but their exact historical
+content/cause was not retained. Artifact inventory contained sanitized stage
+reports only. Synthetic tests reproduce both failure classes; they do not recover
+or establish that historical cause. A reviewed immutable consumer pin and controlled
+fresh hosted validation are required to collect new diagnostic evidence. Never
+clear those failures by deleting competing statuses, accepting failed discovery,
+changing models, exposing raw transcripts or bypassing grounding.
+
+The controlled Ops142 run52119231770 rejected a missing expected protocol field
+without enough shape information under the earlier diagnostic version. The new
+stage/category mapping covers every dictionary-access group in the verifier and is
+independently allowlisted by the public summarizer. It does not infer the historical
+missing key. The pinned [OpenCode1.18.17 session schema](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/schema/src/v1/session.ts)
+permits incomplete Assistant timing/finish fields and failed tool states without
+output. Incomplete assistants remain unreviewable and terminal; a failed approved
+read without output remains blocking until a successful nonempty read of the same
+file. Synthetic protocol tests verify both behaviors. No new retry or fallback is
+permitted for a missing-field failure.
+
 Denied-read provenance also compares UUIDs privately with the review prompt,
 completed file reads and completed additional fragment output. These text labels
 prove only string presence. Each input is capped at 1,048,576 characters and their
@@ -1222,3 +1270,96 @@ artifact's workflow/run/head provenance and investigate the cited code. Encrypti
 protects confidentiality and ciphertext integrity; it does not authenticate a
 reviewer's identity or make a finding correct. Do not paste decrypted content into
 public comments, logs, or a public validator PR.
+
+### Pinned read arguments and pathless failures
+
+OpenCode 1.18.17's [read parameters](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/tool/read.ts)
+require `filePath`; optional `offset`/`limit` are nonnegative integers. The
+[tool wrapper](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/tool/tool.ts)
+decodes arguments before execution. The
+[processor](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/session/processor.ts)
+starts pending calls with empty input and preserves the existing input on failure.
+Thus a failed call can lack a usable path; that is not evidence of a successful read.
+The action-owned prompt now supplies the pinned argument contract explicitly.
+
+A missing/invalid path stays nonretryable and fail-closed, even if a later call
+successfully reads another approved file. The verifier never infers the failed
+call's target. Existing recovery for a known approved path still requires a later
+successful nonempty read of that same file. Bounded protocol diagnostics distinguish
+`read_status` (`error`/`completed`) and `input_shape` (`empty`, `nonobject`,
+`missing_path`, `invalid_path`), with a second exact publication allowlist. No keys,
+paths, error text or argument values are published. The controlled consumer failure
+identified the path access, but did not establish its status or argument shape;
+these source facts must not be presented as its proven historical cause.
+
+The action-owned `grounding_fragment` tool advertises the reader's shared UUID
+pattern and exact 36-character bounds, with only one required `uuid` property.
+Instructions distinguish a verified fragment identity from workspace IDs, titles,
+URLs and placeholders. Missing, non-object, extra-field, non-string and malformed
+UUID arguments receive fixed validation messages; supplied keys/values are never
+echoed. Every malformed call still enters the reader with an invalid sentinel and
+writes a failed ledger entry before any request. Prefetch success and later reads
+cannot clear it. This also closes the prior non-object adapter exception path that
+could bypass that failed-read ledger entry. No failed grounding is forgiven.
+
+Structured-mode prompt assembly selects the MCP `grounding_fragment` transport;
+legacy clients retain the Python reader command. Previously the common prefetched
+section advertised a shell command even while the structured driver denied shells.
+A regression executes both generated transport branches and rejects the conflicting
+command in structured mode. This is a reproduced instruction conflict, not proof
+of what argument was supplied in a historical failed review.
+
+Pinned OpenCode source tracing: `mcp/catalog.ts` converts the catalog schema to an
+object and forwards `args || {}` to `client.callTool`; `session/tools.ts` applies
+`ProviderTransform.schema` before wrapping execution and forwards the argument
+object. The inspected `provider/transform.ts` paths do not rename `uuid`. The
+credential-free `tests/structured_loopback.py` probe now asserts the actual
+model-facing fragment UUID schema, after those transformations, against the adapter.
+It runs in deterministic hosted CI with OpenCode 1.18.17 (install scripts disabled)
+and local synthetic model/MCP servers, without provider/workspace credentials.
+No historical malformed argument or successful live-model review is inferred from
+this offline probe; its hosted result must pass before adoption.
+
+The Linux offline probe installs `opencode-linux-x64-baseline@1.18.17` directly
+with lifecycle scripts disabled, and invokes its native `bin/opencode` through
+PATH. The `opencode-ai@1.18.17` npm command points to `bin/opencode.exe`, which
+requires postinstall replacement; installing that wrapper with scripts disabled
+left an unexecutable placeholder on Linux. This correction affects only the
+credential-free probe, not production action client installation or review gates.
+
+
+### Explicit structured completion
+
+The action-owned structured object requires `report`, `completion` and
+`incompleteReason`. Completed reviews use `complete`/`none`; their exact report
+verdict is final, including FAIL with zero critical issues. Words in report prose
+never choose recovery. Missing or contradictory fields fail closed.
+
+Only `incomplete`/`inspection_pending` with a parsed FAIL/0 report can request one
+fresh, isolated review of the entire assigned stage on the same configured model.
+This is capped at two total sessions and respects `max-retries: 0` (one session).
+The original caller hard timeout covers both; no completion-specific fallback or
+outer retry is requested on exhaustion. No partial report/evidence is carried into
+the fresh session. It must perform its own approved successful reads, and full
+ledger grounding is required. A positive critical count, PASS+incomplete, denied
+access, budget exhaustion, failed grounding, malformed report, identity mismatch
+or failed/unapproved tool remains terminal. An exhausted completion attempt returns
+fixed nonretryable `structured_review_incomplete`, never a report or fabricated PASS.
+
+The real-client credential-free loopback now exercises incomplete then fresh
+complete FAIL/0, genuine complete FAIL/0 with no retry, and terminal exhaustion for
+both synthetic routes. Its test-program alarm is120seconds for the expanded matrix;
+production review deadlines and model choices are unchanged. This protocol does
+not certify model assertions or prove that a historical premature stop is fixed;
+consumer hosted verification remains necessary after independent immutable review.
+
+
+Required sources prefetched by the action have stable per-run `required_N`
+reference labels. Structured grounding calls may select exactly one `reference`
+from the verified catalog instead of reproducing its UUID. The adapter resolves
+only declared sources with complete prefetch evidence and invokes the same
+workspace-scoped reader; it never substitutes IDs for malformed `uuid` calls.
+Additional discovered sources retain exact UUID reads. Invalid selectors and all
+retrieval failures remain blocking ledger failures. The reference is a selector,
+not evidence of successful retrieval. Search failures additionally publish only
+fixed query-shape, error-encoding and allowlisted JSON-RPC code categories.
