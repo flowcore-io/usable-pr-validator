@@ -128,10 +128,10 @@ jobs:
         with:
           node-version: '22'
       - name: Install pinned client for credential-free loopback
-        run: npm install --prefix "$RUNNER_TEMP/loopback-client" --ignore-scripts --no-audit --no-fund opencode-ai@1.18.17
+        run: npm install --prefix "$RUNNER_TEMP/loopback-client" --ignore-scripts --no-audit --no-fund opencode-linux-x64-baseline@1.18.17
       - name: Verify actual OpenCode schema and adapter without provider credentials
         run: |
-          export PATH="$RUNNER_TEMP/loopback-client/node_modules/.bin:$PATH"
+          export PATH="$RUNNER_TEMP/loopback-client/node_modules/opencode-linux-x64-baseline/bin:$PATH"
           python3 tests/structured_loopback.py
 
       - name: Test Composite Action Dependencies

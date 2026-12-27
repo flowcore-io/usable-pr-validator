@@ -1319,3 +1319,10 @@ It runs in deterministic hosted CI with OpenCode 1.18.17 (install scripts disabl
 and local synthetic model/MCP servers, without provider/workspace credentials.
 No historical malformed argument or successful live-model review is inferred from
 this offline probe; its hosted result must pass before adoption.
+
+The Linux offline probe installs `opencode-linux-x64-baseline@1.18.17` directly
+with lifecycle scripts disabled, and invokes its native `bin/opencode` through
+PATH. The `opencode-ai@1.18.17` npm command points to `bin/opencode.exe`, which
+requires postinstall replacement; installing that wrapper with scripts disabled
+left an unexecutable placeholder on Linux. This correction affects only the
+credential-free probe, not production action client installation or review gates.

@@ -93,4 +93,15 @@ class FragmentSchemaTests(unittest.TestCase):
         self.assertNotIn('python3', assembled)
 
 
+    def test_loopback_uses_pinned_native_binary_without_postinstall(self):
+        source = (ROOT / '.github/workflows/test.yml').read_text()
+        section = source[source.index('      - name: Install pinned client for credential-free loopback'):source.index('      - name: Test Composite Action Dependencies')]
+        self.assertIn('--ignore-scripts', section)
+        self.assertIn('opencode-linux-x64-baseline@1.18.17', section)
+        self.assertIn('node_modules/opencode-linux-x64-baseline/bin:$PATH', section)
+        self.assertNotIn('node_modules/.bin:$PATH', section)
+        self.assertIn('python3 tests/structured_loopback.py', section)
+        self.assertNotIn('secrets.', section)
+
+
 if __name__ == '__main__': unittest.main()
