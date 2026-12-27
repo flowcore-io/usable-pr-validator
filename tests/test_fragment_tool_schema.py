@@ -1,0 +1,76 @@
+"""Action-owned UUID contract, privacy and failed-ledger regressions."""
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = runpy.run_path(str(ROOT / 'scripts/fragment-tool.py'))
+LEDGER = runpy.run_path(str(ROOT / 'scripts/check-grounding-ledger.py'))
+UUID = 'a03af556-b85c-4073-8383-08ea7b2b3b8d'
+CANARY = 'PRIVATE_INVALID_ARGUMENT_CANARY'
+
+
+class FragmentSchemaTests(unittest.TestCase):
+    def test_advertised_contract_matches_reader_and_valid_args_are_unchanged(self):
+        schema = TOOL['TOOL']['inputSchema']
+        self.assertEqual(schema['required'], ['uuid'])
+        self.assertIs(schema['additionalProperties'], False)
+        prop = schema['properties']['uuid']
+        self.assertEqual(prop['minLength'], 36)
+        self.assertEqual(prop['maxLength'], 36)
+        for value in (UUID, UUID.upper(), UUID.replace('4073', '8073')):
+            self.assertRegex(value, prop['pattern'])
+            with patch.object(TOOL['subprocess'], 'run') as call:
+                call.return_value.returncode = 0
+                call.return_value.stdout = 'fixture full fragment'
+                result = TOOL['respond']('tools/call', {'name': 'fragment', 'arguments': {'uuid': value}})
+                self.assertFalse(result['isError'])
+                self.assertEqual(call.call_args.args[0][-1], value)
+        for value in ('', CANARY, UUID + '\n', UUID.replace('4073', '0073')):
+            self.assertFalse(len(value) == 36 and re.search(prop['pattern'], value))
+
+    def test_all_invalid_shapes_mark_failed_ledger_without_exposing_args(self):
+        cases = [({}, 'missing_uuid'), (None, 'nonobject'), ([], 'nonobject'),
+                 ({CANARY: CANARY}, 'missing_uuid'), ({'uuid': UUID, CANARY: CANARY}, 'extra_fields'),
+                 ({'uuid': None}, 'nonstring_uuid'), ({'uuid': 12}, 'nonstring_uuid'),
+                 ({'uuid': CANARY}, 'invalid_uuid'), ({'uuid': UUID + '\n'}, 'invalid_uuid'),
+                 ({'uuid': ''}, 'invalid_uuid'), ({'uuid': UUID.replace('4073', '0073')}, 'invalid_uuid')]
+        for args, reason in cases:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                ledger, required = Path(tmp) / 'ledger', Path(tmp) / 'required'
+                required.write_text(UUID + '\n')
+                # Successful prefetch and later success cannot erase the failed call.
+                success = json.dumps({'fragment_id': UUID, 'status': 'success'}) + '\n'
+                ledger.write_text(success)
+                request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                           'params': {'name': 'fragment', 'arguments': args}}
+                result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/fragment-tool.py')],
+                    input=json.dumps(request) + '\n', text=True, capture_output=True, check=True,
+                    env={'USABLE_GROUNDING_LEDGER': str(ledger)})
+                wire = json.loads(result.stdout)['result']
+                self.assertTrue(wire['isError'])
+                self.assertIn('(' + reason + ')', wire['content'][0]['text'])
+                self.assertNotIn(CANARY, result.stdout + result.stderr + ledger.read_text())
+                with ledger.open('a') as handle: handle.write(success)
+                evaluation = LEDGER['evaluate'](required, ledger)
+                self.assertEqual(evaluation['status'], 'incomplete')
+                self.assertEqual(evaluation['missing_required'], [])
+                self.assertEqual(evaluation['failed_attempts'], ['invalid-input'])
+
+    def test_missing_arguments_uses_same_failed_ledger_path(self):
+        with patch.object(TOOL['subprocess'], 'run') as call:
+            call.return_value.returncode = 1
+            call.return_value.stdout = ''
+            result = TOOL['respond']('tools/call', {'name': 'fragment'})
+            self.assertTrue(result['isError'])
+            self.assertEqual(call.call_args.args[0][-1], '')
+            self.assertIn('missing_uuid', result['content'][0]['text'])
+
+
+if __name__ == '__main__': unittest.main()

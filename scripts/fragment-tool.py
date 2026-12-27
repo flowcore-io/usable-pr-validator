@@ -1,12 +1,20 @@
 """Minimal stdio MCP adapter for the existing ledger-backed UUID reader."""
 
 import json
+import runpy
 from pathlib import Path
 import subprocess
 import sys
 
-TOOL = {"name": "fragment", "description": "Read one full Usable fragment in the configured workspace.",
-        "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string"}},
+READER = runpy.run_path(str(Path(__file__).with_name("read-usable-fragment.py")))
+UUID_PATTERN = READER["UUID_PATTERN"]
+ARGUMENT_HELP = ("Expected exactly {uuid: FRAGMENT_UUID}: a 36-character fragment UUID with "
+                 "version 1-8 and RFC variant. Use a verified fragment identity, not a workspace "
+                 "UUID, title, URL, query or placeholder. Invalid calls block grounding.")
+TOOL = {"name": "fragment", "description": "Read one full Usable fragment in the configured workspace. " + ARGUMENT_HELP,
+        "inputSchema": {"type": "object", "properties": {"uuid": {
+            "type": "string", "minLength": 36, "maxLength": 36,
+            "pattern": "^" + UUID_PATTERN.pattern + "$", "description": ARGUMENT_HELP}},
                         "required": ["uuid"], "additionalProperties": False}}
 
 
@@ -18,11 +26,19 @@ def respond(method, params):
         return {"tools": [TOOL]}
     if method == "tools/call" and params.get("name") == TOOL["name"]:
         args = params.get("arguments", {})
-        value = args.get("uuid") if set(args) == {"uuid"} else None
+        reason = ("nonobject" if not isinstance(args, dict) else
+                  "missing_uuid" if "uuid" not in args else
+                  "extra_fields" if set(args) != {"uuid"} else
+                  "nonstring_uuid" if not isinstance(args["uuid"], str) else
+                  "invalid_uuid" if not UUID_PATTERN.fullmatch(args["uuid"]) else None)
+        # Every rejected shape still goes through the ledger-backed reader with
+        # an invalid sentinel. No malformed call can escape the grounding gate.
+        value = args["uuid"] if reason is None else ""
         read = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("read-usable-fragment.py")),
                                value if isinstance(value, str) else ""], stdout=subprocess.PIPE, text=True)
         return {"isError": bool(read.returncode), "content": [{"type": "text",
-                "text": "Fragment read failed" if read.returncode else read.stdout}]}
+                "text": ("Invalid fragment arguments (" + reason + "). " + ARGUMENT_HELP if reason else
+                         "Fragment read failed; grounding remains incomplete.") if read.returncode else read.stdout}]}
     raise ValueError("unsupported method")
 
 

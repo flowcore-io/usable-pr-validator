@@ -1291,3 +1291,13 @@ successful nonempty read of that same file. Bounded protocol diagnostics disting
 paths, error text or argument values are published. The controlled consumer failure
 identified the path access, but did not establish its status or argument shape;
 these source facts must not be presented as its proven historical cause.
+
+The action-owned `grounding_fragment` tool advertises the reader's shared UUID
+pattern and exact 36-character bounds, with only one required `uuid` property.
+Instructions distinguish a verified fragment identity from workspace IDs, titles,
+URLs and placeholders. Missing, non-object, extra-field, non-string and malformed
+UUID arguments receive fixed validation messages; supplied keys/values are never
+echoed. Every malformed call still enters the reader with an invalid sentinel and
+writes a failed ledger entry before any request. Prefetch success and later reads
+cannot clear it. This also closes the prior non-object adapter exception path that
+could bypass that failed-read ledger entry. No failed grounding is forgiven.

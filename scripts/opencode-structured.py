@@ -481,7 +481,10 @@ def run(config, provider, model, prompt, scratch, diagnostic=None):
         require(re.fullmatch("ses_[a-zA-Z0-9]+", session))
         discovery = ("Only inspect the catalog. Never invoke search or grounding tools."
                      if catalog_only else
-                     "Use Usable search for discovery and grounding_fragment for additional UUID reads "
+                     "Use Usable search for discovery and grounding_fragment with exactly {uuid: FRAGMENT_UUID} "
+                     "for additional reads. Use only verified 36-character fragment UUIDs (version 1-8, RFC variant), "
+                     "never titles, URLs, workspace IDs, query text or placeholders. Invalid calls block grounding; "
+                     "required sources are already prefetched. Use these tools "
                      "instead of invoking a shell.")
         prompt += f"""
 
