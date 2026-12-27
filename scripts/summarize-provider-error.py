@@ -23,6 +23,7 @@ ALLOWED_ERROR_NAMES = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "structured_message_field_missing",
     "structured_user_identity",
     "structured_duplicate_message",
     "structured_turn_identity",

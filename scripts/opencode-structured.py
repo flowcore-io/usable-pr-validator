@@ -64,6 +64,15 @@ def checkout():
 
 
 def checked(messages, session, provider, model, files, eligible, root=None):
+    try:
+        return checked_fields(messages, session, provider, model, files, eligible, root)
+    except KeyError:
+        # Missing protocol fields are rejected without publishing their names or
+        # values. They must never escape as opaque local verifier exceptions.
+        raise EvidenceFailure("structured_message_field_missing") from None
+
+
+def checked_fields(messages, session, provider, model, files, eligible, root=None):
     root = (root or Path.cwd()).resolve()
     user, *turns = messages
     require(user["info"]["role"] == "user" and user["info"]["sessionID"] == session and turns, "structured_user_identity")
@@ -91,7 +100,14 @@ def checked(messages, session, provider, model, files, eligible, root=None):
                 require(not COMPETING.search(part["text"]), "structured_competing_prose")
         if turn is turns[-1]:
             require(not failed_reads, "structured_read_error")
-            if "structured" not in info and not calls:
+            if "structured" not in info:
+                require(all(call["tool"] in DISCOVERY or call["tool"] in ("read", "StructuredOutput")
+                            for call in calls), "structured_tool_unapproved")
+                require(not any(call["tool"] == "read" and call["state"]["status"] == "error"
+                                for call in calls), "structured_read_error")
+                # A tool turn is not a terminal structured answer. Retry a whole
+                # isolated review through the existing bounded missing-output path;
+                # never recover a verdict from tool input or accept this attempt.
                 raise IncompleteReport()
             obj = info["structured"]
             require(isinstance(obj, dict) and set(obj) == {"report"} and isinstance(obj["report"], str), "structured_final_object")

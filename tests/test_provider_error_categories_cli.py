@@ -10,6 +10,17 @@ CANARY = "PRIVATE_PROMPT_TOKEN_BODY_CANARY"
 
 
 class ProviderCategoryCliTests(unittest.TestCase):
+    def test_missing_protocol_field_code_survives_publication_without_private_fields(self):
+        event = {"type": "error", "error": {"name": "StructuredOutputError", "data": {
+            "code": "structured_message_field_missing", "isRetryable": False,
+            "message": CANARY, "missingField": "PRIVATE_FIELD_NAME_CANARY"}}}
+        value = self.run_cli(json.dumps(event), CANARY)
+        self.assertEqual(value["error_codes"], ["structured_message_field_missing"])
+        self.assertEqual(value["error_names"], ["StructuredOutputError"])
+        self.assertIs(value["retryable"], False)
+        self.assertNotIn("PRIVATE_FIELD_NAME_CANARY", json.dumps(value))
+        self.assertNotIn("missingField", json.dumps(value))
+
     def run_cli(self, stdout, stderr="", mutate=None):
         with tempfile.TemporaryDirectory() as directory:
             out, err = Path(directory) / "out", Path(directory) / "err"
