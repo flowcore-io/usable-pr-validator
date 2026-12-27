@@ -127,7 +127,10 @@ class DiagnosticsTests(unittest.TestCase):
                 value = self.publication(messages)
                 self.assertEqual(value["error_codes"], ["structured_message_field_missing"])
                 self.assertIs(value["retryable"], False)
-                self.assertEqual(value["verification_diagnostics"], [{"protocol_failure": {"stage": stage, "field": field}}])
+                expected = {"stage": stage, "field": field}
+                if field == "read_path":
+                    expected.update(read_status="completed", input_shape="empty")
+                self.assertEqual(value["verification_diagnostics"], [{"protocol_failure": expected}])
 
     def test_pinned_failed_read_shape_needs_no_output_but_still_requires_recovery(self):
         # OpenCode1.18.17 ToolStateError has input/error/time but no output.
@@ -181,6 +184,46 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertIs(value["retryable"], False)
         event["error"]["data"] = {"code": "rate_limit_exceeded", "isRetryable": False, **valid}
         self.assertNotIn("verification_diagnostics", self.cli(json.dumps(event)))
+
+
+
+    def test_pathless_read_never_recovers_from_an_unrelated_successful_read(self):
+        from copy import deepcopy
+        for status in ("error", "completed"):
+            for args, shape in (({}, "empty"), ({PRIVATE: PRIVATE}, "missing_path"),
+                                (None, "nonobject"), ([], "nonobject"),
+                                ({"filePath": None}, "invalid_path"),
+                                ({"filePath": " "}, "invalid_path")):
+                messages = fixture()
+                call = messages[1]["parts"][0]
+                call["state"].update(status=status, input=args)
+                call["state"].pop("output", None)
+                # Even a later genuine approved file read cannot identify the
+                # unknown failed target. No path is synthesized or credited.
+                good = deepcopy(fixture()[1])
+                good["info"]["id"] = "recovery"
+                good["parts"][0].update(id="recovery_tool", messageID="recovery")
+                messages.insert(2, good)
+                result = self.publication(messages)
+                self.assertIs(result["retryable"], False)
+                self.assertEqual(result["verification_diagnostics"], [{"protocol_failure": {
+                    "stage": "read_evidence", "field": "read_path",
+                    "read_status": status, "input_shape": shape}}])
+        # Malicious labels/extra values cannot cross the second allowlist.
+        for key in ("read_status", "input_shape"):
+            shape = {"stage": "read_evidence", "field": "read_path",
+                     "read_status": "error", "input_shape": "empty"}
+            shape[key] = PRIVATE
+            result = self.cli(json.dumps({"type": "error", "error": {"name": "StructuredOutputError",
+                "data": {"code": "structured_message_field_missing", "isRetryable": False,
+                         "protocolFailure": shape}}}))
+            self.assertNotIn("verification_diagnostics", result)
+
+    def test_action_prompt_documents_pinned_read_schema_without_acceptance_changes(self):
+        source = (ROOT / "scripts/opencode-structured.py").read_text()
+        self.assertIn("requires JSON arguments with filePath", source)
+        self.assertIn("Use filePath, not path, paths, filename", source)
+        self.assertIn("directory listings do not count as inspection", source)
 
 
 if __name__ == "__main__": unittest.main()

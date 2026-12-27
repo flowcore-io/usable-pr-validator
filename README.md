@@ -1270,3 +1270,24 @@ artifact's workflow/run/head provenance and investigate the cited code. Encrypti
 protects confidentiality and ciphertext integrity; it does not authenticate a
 reviewer's identity or make a finding correct. Do not paste decrypted content into
 public comments, logs, or a public validator PR.
+
+### Pinned read arguments and pathless failures
+
+OpenCode 1.18.17's [read parameters](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/tool/read.ts)
+require `filePath`; optional `offset`/`limit` are nonnegative integers. The
+[tool wrapper](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/tool/tool.ts)
+decodes arguments before execution. The
+[processor](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/session/processor.ts)
+starts pending calls with empty input and preserves the existing input on failure.
+Thus a failed call can lack a usable path; that is not evidence of a successful read.
+The action-owned prompt now supplies the pinned argument contract explicitly.
+
+A missing/invalid path stays nonretryable and fail-closed, even if a later call
+successfully reads another approved file. The verifier never infers the failed
+call's target. Existing recovery for a known approved path still requires a later
+successful nonempty read of that same file. Bounded protocol diagnostics distinguish
+`read_status` (`error`/`completed`) and `input_shape` (`empty`, `nonobject`,
+`missing_path`, `invalid_path`), with a second exact publication allowlist. No keys,
+paths, error text or argument values are published. The controlled consumer failure
+identified the path access, but did not establish its status or argument shape;
+these source facts must not be presented as its proven historical cause.

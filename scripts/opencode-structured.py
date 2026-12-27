@@ -206,7 +206,18 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
             require(call["tool"] in DISCOVERY or call["tool"] == "read", "structured_tool_unapproved")
             if call["tool"] == "read":
                 state = call["state"]
-                path = (root / state["input"]["filePath"]).resolve().relative_to(root)
+                args = state["input"]
+                # OpenCode1.18.17 retains pending/invalid args on tool errors.
+                # Never infer the intended path from error text or a later read.
+                shape = ("nonobject" if not isinstance(args, dict) else
+                         "empty" if not args else
+                         "missing_path" if "filePath" not in args else
+                         "invalid_path" if not isinstance(args["filePath"], str) or not args["filePath"].strip() else None)
+                if shape:
+                    raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
+                        "stage": "read_evidence", "field": "read_path",
+                        "read_status": state["status"], "input_shape": shape}})
+                path = (root / args["filePath"]).resolve().relative_to(root)
                 # Denied navigation attempts supply no evidence or snapshot content.
                 if (state["status"] == "error" and str(path) not in files
                         and (not (root / path).exists() or (root / path).is_dir()) and not state.get("output")):
@@ -479,6 +490,13 @@ HEAD {head}, tree {tree}, and both comparison refs before this request.
 Your working directory is a snapshot of approved tracked files from that commit.
 Use this identity in place of a shell command. Inspect relevant changed files and
 surrounding code with read before reporting. {discovery}
+The pinned read tool requires JSON arguments with filePath (a nonempty absolute
+file path). Optional offset and limit are nonnegative integer line counts.
+Use filePath, not path, paths, filename or a shell command. Read only approved
+tracked files in this snapshot; directory listings do not count as inspection.
+A rejected read is not evidence. For a known approved file, issue a corrected
+read with filePath and obtain successful nonempty numbered output before reporting.
+Never infer a missing path from an error or claim a failed read inspected a file.
 Submit the entire final Markdown answer in StructuredOutput.report, starting
 with # PR Validation Report. Do not repeat a verdict outside that field.
 Put Status and Critical Issues only in ## Validation Outcome, using exactly one
