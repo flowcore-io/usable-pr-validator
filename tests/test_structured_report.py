@@ -42,6 +42,45 @@ def evaluate(messages):
 
 
 class StructuredTests(unittest.TestCase):
+    def test_missing_terminal_structured_field_with_tools_is_incomplete_not_keyerror(self):
+        for tool in ("read", "StructuredOutput", "grounding_fragment"):
+            messages = fixture()
+            del messages[-1]["info"]["structured"]
+            messages[-1]["parts"][0]["tool"] = tool
+            with self.assertRaises(DRIVER["IncompleteReport"]):
+                evaluate(messages)
+
+    def test_missing_protocol_fields_fail_closed_without_disclosing_field_names(self):
+        for location, key in ((0, "id"), (1, "providerID"), (2, "time")):
+            messages = fixture()
+            del messages[location]["info"][key]
+            with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "^structured_message_field_missing$"):
+                evaluate(messages)
+        messages = fixture()
+        messages[1]["parts"][0]["state"]["input"] = {CANARY: CANARY}
+        with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "^structured_message_field_missing$"):
+            evaluate(messages)
+
+    def test_missing_terminal_does_not_clear_failed_reads_or_accept_malformed_output(self):
+        messages = fixture()
+        messages[1]["parts"][0]["state"]["status"] = "error"
+        del messages[-1]["info"]["structured"]
+        with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "structured_read_error"):
+            evaluate(messages)
+        for tool, status, code in (("read", "error", "structured_read_error"),
+                                   ("bash", "completed", "structured_tool_unapproved")):
+            messages = fixture()
+            del messages[-1]["info"]["structured"]
+            messages[-1]["parts"][0].update(tool=tool)
+            messages[-1]["parts"][0]["state"]["status"] = status
+            with self.assertRaisesRegex(DRIVER["EvidenceFailure"], code):
+                evaluate(messages)
+        for value in (None, {}, {"report": 1}):
+            messages = fixture()
+            messages[-1]["info"]["structured"] = value
+            with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "structured_final_object"):
+                evaluate(messages)
+
     def test_failed_id_provenance_distinguishes_structured_fields_from_text(self):
         from contextlib import redirect_stderr
         identity = "11111111-1111-4111-8111-111111111111"
