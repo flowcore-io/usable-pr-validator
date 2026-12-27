@@ -37,6 +37,10 @@ class CompletionPending(ValueError):
     """Explicit zero-finding unfinished inspection, never a review verdict."""
 
 
+class SchemaReadRejected(ValueError):
+    """Pinned pre-execution rejection; no evidence from this attempt is accepted."""
+
+
 class EvidenceFailure(ValueError):
     def __init__(self, code, diagnostics=None):
         super().__init__(code)
@@ -173,6 +177,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
     context["stage"] = "message_ids"
     require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
     inspected = False
+    schema_rejected = False
     failed_reads = set()
     for turn in turns:
         context["stage"] = "assistant_header"
@@ -201,6 +206,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
         if turn is turns[-1]:
             require(not failed_reads, "structured_read_error")
             if "structured" not in info:
+                require(not schema_rejected, "structured_read_error")
                 require(all(call["tool"] in DISCOVERY or call["tool"] in ("read", "StructuredOutput")
                             for call in calls), "structured_tool_unapproved")
                 require(not any(call["tool"] == "read" and call["state"]["status"] == "error"
@@ -211,7 +217,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 raise IncompleteReport()
             obj = info["structured"]
             require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason"} and isinstance(obj["report"], str), "structured_final_object")
-            require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
+            require((inspected or schema_rejected) and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                     and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
             for field, label in (("status", "status"), ("critical issues", "critical")):
@@ -232,6 +238,13 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
             require(isinstance(state, str) and isinstance(reason, str), "structured_completion_invalid")
             if state == "complete":
                 require(reason == "none", "structured_completion_invalid")
+                if schema_rejected:
+                    # A genuine complete FAIL remains terminal, never retried.
+                    if outcome["status"] == "failed":
+                        require(inspected, "structured_read_error")
+                        return obj["report"]
+                    require(outcome["critical_issues"] == 0, "structured_read_error")
+                    raise SchemaReadRejected()
                 return obj["report"]
             require(state == "incomplete" and reason in {
                 "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"},
@@ -239,6 +252,8 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
             require(outcome["status"] == "failed" and outcome["critical_issues"] == 0,
                     "structured_completion_invalid")
             if reason == "inspection_pending":
+                if schema_rejected:
+                    raise SchemaReadRejected()
                 raise CompletionPending()
             raise EvidenceFailure("structured_review_incomplete")
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
@@ -254,6 +269,9 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                          "empty" if not args else
                          "missing_path" if "filePath" not in args else
                          "invalid_path" if not isinstance(args["filePath"], str) or not args["filePath"].strip() else None)
+                if (shape == "empty" and read_error_category(state) == "schema_rejection"):
+                    schema_rejected = True
+                    continue
                 if shape:
                     raise EvidenceFailure("structured_message_field_missing", {"protocolFailure": {
                         "stage": "read_evidence", "field": "read_path",
@@ -621,12 +639,13 @@ def run(config, provider, model, prompt, scratch, diagnostic=None):
             report = run_attempt(copy.deepcopy(config), provider, model, prompt, directory, diagnostic)
             require_grounding()
             return report
-        except CompletionPending:
+        except (CompletionPending, SchemaReadRejected):
             require_grounding()
             if attempt + 1 == attempts:
                 raise EvidenceFailure("structured_review_incomplete") from None
             prompt += ("\nAction-owned completion recovery: the prior isolated attempt declared unfinished "
-                       "inspection, not a final decision. Finish the entire assigned stage now with fresh "
+                       "inspection or had a positively identified pre-execution read schema rejection. No prior "
+                       "evidence is accepted. Finish the entire assigned stage now with fresh "
                        "successful approved reads. Do not request permission or infer any prior inspection. "
                        "Preserve genuine findings and report complete FAIL when warranted.\n")
 

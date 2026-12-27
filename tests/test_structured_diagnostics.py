@@ -42,7 +42,11 @@ class DiagnosticsTests(unittest.TestCase):
             state.update(status='error', input={}, error=error, output=output)
             result = self.publication(messages)
             self.assertIs(result['retryable'], False)
-            self.assertEqual(result['verification_diagnostics'][0]['protocol_failure']['error_category'], category)
+            if category == 'schema_rejection':
+                self.assertEqual(result['error_codes'], ['structured_read_error'])
+            else:
+                self.assertEqual(result['verification_diagnostics'][0]['protocol_failure']['error_category'], category)
+            self.assertEqual(DRIVER['read_error_category'](state), category)
 
     def publication(self, messages):
         main = DRIVER["main"]

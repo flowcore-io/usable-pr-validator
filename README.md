@@ -1352,3 +1352,13 @@ both synthetic routes. Its test-program alarm is120seconds for the expanded matr
 production review deadlines and model choices are unchanged. This protocol does
 not certify model assertions or prove that a historical premature stop is fixed;
 consumer hosted verification remains necessary after independent immutable review.
+
+A pinned native `read` pre-execution argument rejection may use the same single
+fresh-session budget as explicit unfinished inspection. Classification requires
+empty arguments, error status, no output, and OpenCode1.18.17's exact native
+invalid-arguments message framing; empty input alone is insufficient. The failed
+call is never read evidence. The verifier checks the entire remaining protocol
+and report before recovery: confirmed findings and complete FAIL/0 are terminal,
+and unknown/permission/runtime errors or damaged grounding cannot recover. A
+fresh attempt independently satisfies all identities, reads, completion and
+full grounding within the existing shared deadline. Exhaustion remains a failure.

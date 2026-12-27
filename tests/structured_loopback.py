@@ -51,8 +51,13 @@ class Fixture(BaseHTTPRequestHandler):
                     args["filePath"] = "apps/web/src/app/services"
                 else:
                     args["offset"] = 10000
-            if read and getattr(self.server, "invalid_read_args", False):
-                args = {}
+            if read:
+                self.server.schema_rejected_attempt = getattr(self.server, "invalid_read_count", 0) > 0
+                if self.server.schema_rejected_attempt:
+                    self.server.invalid_read_count -= 1
+                    args = {}
+            elif getattr(self.server, "schema_rejected_attempt", False):
+                args["report"] = self.server.report.replace("FAIL", "PASS")
             if read and self.server.target == "fragment":
                 name, args = "grounding_fragment", {"uuid": "invalid"}
             if read and self.server.target.startswith("usable_"):
@@ -209,21 +214,27 @@ def probe(server):
             raise AssertionError("Incomplete review accepted after exhaustion")
         print(model, "verified completion exhaustion remains terminal")
     server.incomplete_reports = 0
-    # Reproduce native pre-execution schema rejection through the actual client.
-    server.invalid_read_args = True
+    # Real pinned client must reject the bad call, then independently inspect
+    # in a new session. No evidence is credited from the rejected attempt.
     for model in MODELS:
+        server.invalid_read_count = 1
+        seen.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        assert result == REPORT and len(seen) == 4
+        print(model, "verified native schema rejection then fresh fully verified FAIL/0")
+        server.invalid_read_count = 2
+        seen.clear()
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
         except driver["EvidenceFailure"] as exc:
-            assert exc.args == ("structured_message_field_missing",)
-            shape = exc.diagnostics["protocolFailure"]
-            assert shape["input_shape"] == "empty" and shape["read_status"] == "error"
-            assert shape["error_category"] == "schema_rejection", "native schema framing not established"
+            assert exc.args == ("structured_review_incomplete",) and len(seen) == 4
         else:
-            raise AssertionError("Invalid read schema accepted")
-        print(model, "verified native empty-argument schema rejection remains terminal")
-    server.invalid_read_args = False
+            raise AssertionError("Schema rejection exhaustion accepted")
+        print(model, "verified schema rejection exhaustion remains terminal")
+    server.invalid_read_count = 0
+    server.schema_rejected_attempt = False
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()
