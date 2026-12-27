@@ -156,6 +156,12 @@ def probe(server):
                 assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
             assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
+            advertised = tools["grounding_fragment"]
+            expected = runpy.run_path(str(ROOT / "scripts/fragment-tool.py"))["TOOL"]["inputSchema"]
+            assert advertised["required"] == ["uuid"]
+            assert advertised["additionalProperties"] is False
+            assert advertised["properties"]["uuid"] == expected["properties"]["uuid"]
+
         print(model, "verified read, schema and FAIL/0")
         for recovery in ("offset", "missing", "directory"):
             replies.clear()

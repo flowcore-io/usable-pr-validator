@@ -73,4 +73,24 @@ class FragmentSchemaTests(unittest.TestCase):
             self.assertIn('missing_uuid', result['content'][0]['text'])
 
 
+    def test_generated_grounding_instruction_uses_only_the_available_transport(self):
+        source = (ROOT / 'scripts/validate.sh').read_text()
+        function = source[source.index('grounding_read_instruction() {'):source.index('prepare_prompt() {')]
+        for provider, structured in [('opencode', 'true'), ('opencode', 'false'), ('gemini', 'true')]:
+            env = dict(PROVIDER=provider, OPENCODE_STRUCTURED_REPORT=structured, SCRIPT_DIR='/action')
+            result = subprocess.run(['bash', '-c', function + '\ngrounding_read_instruction'],
+                                    env=env, capture_output=True, text=True, check=True)
+            if provider == 'opencode' and structured == 'true':
+                self.assertIn('grounding_fragment', result.stdout)
+                self.assertIn('{"uuid":"FRAGMENT_UUID"}', result.stdout)
+                self.assertNotIn('python3', result.stdout)
+                self.assertNotIn('read-usable-fragment.py', result.stdout)
+            else:
+                self.assertIn('python3 /action/scripts/read-usable-fragment.py FRAGMENT_UUID', result.stdout)
+                self.assertNotIn('grounding_fragment', result.stdout)
+        assembled = source[source.index('## Action-Owned Usable Grounding'):source.index('$(cat "$REQUIRED_GROUNDING_FILE")')]
+        self.assertIn('$(grounding_read_instruction)', assembled)
+        self.assertNotIn('python3', assembled)
+
+
 if __name__ == '__main__': unittest.main()

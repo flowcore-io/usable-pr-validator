@@ -378,6 +378,14 @@ generate_diff_summary() {
 # - Multi-line content safely
 # - Special characters without escaping issues
 # - Fast execution (no external process spawning per placeholder)
+grounding_read_instruction() {
+  if [ "${PROVIDER:-}" = opencode ] && [ "${OPENCODE_STRUCTURED_REPORT:-false}" = true ]; then
+    printf '%s\n' 'Call grounding_fragment with exactly {"uuid":"FRAGMENT_UUID"} using a verified fragment UUID. Do not invoke python, a shell, or pass a command, URL, title, query or workspace ID as uuid.'
+  else
+    printf '%s\n' "\`python3 ${SCRIPT_DIR}/scripts/read-usable-fragment.py FRAGMENT_UUID\`"
+  fi
+}
+
 prepare_prompt() {
   local prompt_file="$1"
   local output_file="/tmp/validation-prompt.txt"
@@ -458,9 +466,9 @@ ${OVERRIDE_COMMENT}
 
 ## Action-Owned Usable Grounding
 
-The original MCP \`get-memory-fragment-content\` tool is disabled because affected model clients can generate invalid overloaded payloads. Keep using MCP search for discovery. Read any additionally discovered fragment only with:
+The original MCP \`get-memory-fragment-content\` tool is disabled because affected model clients can generate invalid overloaded payloads. Keep using MCP search for discovery. Read any additionally discovered fragment only through this action-owned transport:
 
-\`python3 ${SCRIPT_DIR}/scripts/read-usable-fragment.py FRAGMENT_UUID\`
+$(grounding_read_instruction)
 
 Do not retry a failed deterministic read with alternate or placeholder arguments. Any helper failure makes grounding incomplete and the action will fail outside the model. The following required sources were prefetched and verified before model execution:
 

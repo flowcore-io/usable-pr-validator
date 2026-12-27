@@ -124,6 +124,16 @@ jobs:
       - name: Test Deterministic Grounding Contract
         run: python3 -m unittest discover -s tests -v
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: Install pinned client for credential-free loopback
+        run: npm install --prefix "$RUNNER_TEMP/loopback-client" --ignore-scripts --no-audit --no-fund opencode-ai@1.18.17
+      - name: Verify actual OpenCode schema and adapter without provider credentials
+        run: |
+          export PATH="$RUNNER_TEMP/loopback-client/node_modules/.bin:$PATH"
+          python3 tests/structured_loopback.py
+
       - name: Test Composite Action Dependencies
         run: scripts/test-action-dependencies.sh
 

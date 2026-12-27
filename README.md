@@ -1301,3 +1301,21 @@ echoed. Every malformed call still enters the reader with an invalid sentinel an
 writes a failed ledger entry before any request. Prefetch success and later reads
 cannot clear it. This also closes the prior non-object adapter exception path that
 could bypass that failed-read ledger entry. No failed grounding is forgiven.
+
+Structured-mode prompt assembly selects the MCP `grounding_fragment` transport;
+legacy clients retain the Python reader command. Previously the common prefetched
+section advertised a shell command even while the structured driver denied shells.
+A regression executes both generated transport branches and rejects the conflicting
+command in structured mode. This is a reproduced instruction conflict, not proof
+of what argument was supplied in a historical failed review.
+
+Pinned OpenCode source tracing: `mcp/catalog.ts` converts the catalog schema to an
+object and forwards `args || {}` to `client.callTool`; `session/tools.ts` applies
+`ProviderTransform.schema` before wrapping execution and forwards the argument
+object. The inspected `provider/transform.ts` paths do not rename `uuid`. The
+credential-free `tests/structured_loopback.py` probe now asserts the actual
+model-facing fragment UUID schema, after those transformations, against the adapter.
+It runs in deterministic hosted CI with OpenCode 1.18.17 (install scripts disabled)
+and local synthetic model/MCP servers, without provider/workspace credentials.
+No historical malformed argument or successful live-model review is inferred from
+this offline probe; its hosted result must pass before adoption.
