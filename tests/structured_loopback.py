@@ -220,6 +220,10 @@ def probe(server):
             print("Rejected unsupported evidence:", server.target)
         else:
             raise AssertionError("Uninspected report accepted")
+    # The prior negative grounding test deliberately poisoned its invocation's
+    # ledger. Start the independent catalog scenario with its own empty ledger;
+    # never clear a ledger inside run() or completion recovery.
+    Path("ledger").unlink(missing_ok=True)
     # Catalog-only sessions must expose both schemas but never run discovery.
     os.environ["OPENCODE_CATALOG_ONLY"] = "true"
     server.target = target
