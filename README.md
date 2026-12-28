@@ -1349,7 +1349,7 @@ fixed nonretryable `structured_review_incomplete`, never a report or fabricated 
 
 The real-client credential-free loopback now exercises incomplete then fresh
 complete FAIL/0, genuine complete FAIL/0 with no retry, and terminal exhaustion for
-both synthetic routes. Its test-program alarm is120seconds for the expanded matrix;
+both synthetic routes. Its test-program alarm is180seconds for the expanded matrix;
 production review deadlines and model choices are unchanged. This protocol does
 not certify model assertions or prove that a historical premature stop is fixed;
 consumer hosted verification remains necessary after independent immutable review.

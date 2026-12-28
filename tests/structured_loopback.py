@@ -368,7 +368,9 @@ if __name__ == "__main__":
     os.environ.clear()
     os.environ.update(safe)
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(120)
+    # Expanded independent sessions reached this harness alarm during catalog setup
+    # after all recovery assertions passed; production deadlines are unchanged.
+    signal.alarm(180)
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as work:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         old = Path.cwd()
