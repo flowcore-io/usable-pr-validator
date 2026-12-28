@@ -1370,12 +1370,19 @@ completion, final-object equality and grounding requirements are unchanged.
 Structured reviews require `criticalFindings` alongside the report and completion
 fields. Its entry count must equal the declared critical count; zero (including
 complete FAIL/0) uses an empty array. Each entry contains `path`, `line`,
-`triggerPath`, `triggerLine` and a nonempty `causalPath` explanation. Both locations
+`triggerPath`, `triggerLine`, `triggerKind` and a nonempty `causalPath` explanation. Both locations
 must be approved snapshot lines actually returned by successful reads and cited
-in the report. The trigger must fall in an added/modified new-side hunk of the
-verified base...head diff, not merely in a touched file. The action supplies those
-ranges as bounded data. Deleted lines are not new-side triggers; `--no-renames`
-represents renames as deletion/addition with the new path eligible for inspection.
+in the report using an exact path/line citation token (line 1 is not line 10/100,
+and a suffix inside another path is not a citation). `triggerKind=added_modified`
+requires an actual added/modified new-side hunk line. `deletion_boundary` instead
+requires a deletion-only hunk boundary from the exact diff and inspection of the
+surviving adjacent head line: `+N,0` selects current line N, or line 1 for `+0,0`.
+The two kinds cannot substitute for one another; an arbitrary unchanged line in a
+touched file is insufficient. The action supplies typed anchors as bounded data.
+Whole deleted files and empty files lacking surviving inspectable head evidence
+are currently unsupported and remain terminal/incomplete, never forced PASS or
+fabricated current lines. `--no-renames` treats a rename as delete/add, so its new
+path can be inspected and its actual additions used as typed change evidence.
 
 This checks attribution evidence, not the truth of an attack or causal narrative.
 The reviewer must still demonstrate how a changed caller/configuration/dependency
@@ -1387,6 +1394,7 @@ automatically retries a positive finding or accepts incomplete grounding. Existi
 completion recovery applies only to its original zero-finding incomplete state.
 
 The synthetic real-client probe exercises the new nested schema with a valid
-critical finding and rejects an uninspected trigger, in addition to preserving
+critical finding, preserves a deletion-only removed-authorization finding, and
+rejects an uninspected trigger, in addition to preserving
 complete FAIL/0, explicit incomplete recovery and exhaustion. These are offline
 synthetic-provider sessions, not successful live provider reviews.

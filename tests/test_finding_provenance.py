@@ -3,12 +3,12 @@ import copy
 import unittest
 from test_structured_report import DRIVER, REPORT, fixture
 
-FINDING = {'path':'legacy.ts','line':3,'triggerPath':'invoice.ts','triggerLine':10,
+FINDING = {'path':'legacy.ts','line':3,'triggerPath':'invoice.ts','triggerLine':10,'triggerKind':'added_modified',
            'causalPath':'Changed caller forwards unauthenticated input into the old unsafe writer'}
 
 class ProvenanceTests(unittest.TestCase):
     def check(self, findings, count=1, changes=None, observed=None):
-        return DRIVER['check_findings'](findings,count, changes or {'invoice.ts':[(10,12)]},
+        return DRIVER['check_findings'](findings,count, changes or {'invoice.ts':[(10,12,'added_modified')]},
             observed or {'legacy.ts':{3},'invoice.ts':{10,11,12,15}}, {'legacy.ts','invoice.ts'})
 
     def test_unchanged_legacy_alone_cannot_be_introduced_critical(self):
@@ -44,7 +44,7 @@ class ProvenanceTests(unittest.TestCase):
 +new
 \\ No newline at end of file
 '''
-        self.assertEqual(DRIVER['changed_ranges'](diff),{'legacy.ts':[(8,9)]})
+        self.assertEqual(DRIVER['changed_ranges'](diff),{'legacy.ts':[(3,3,'deletion_boundary'),(8,9,'added_modified')]})
         # --no-renames deliberately represents a rename as delete + add; only new path is eligible.
         diff='''diff --git a/old.ts b/old.ts
 --- a/old.ts
@@ -57,11 +57,11 @@ diff --git a/new.ts b/new.ts
 @@ -0,0 +1 @@
 +new
 '''
-        self.assertEqual(DRIVER['changed_ranges'](diff),{'new.ts':[(1,1)]})
+        self.assertEqual(DRIVER['changed_ranges'](diff),{'new.ts':[(1,1,'added_modified')]})
 
     def test_added_header_lookalike_cannot_reassign_later_hunks(self):
         diff = "diff --git a/real.ts b/real.ts\n--- a/real.ts\n+++ b/real.ts\n@@ -0,0 +1 @@\n+++ b/forged.ts\n@@ -9,0 +11 @@\n+new\n"
-        self.assertEqual(DRIVER['changed_ranges'](diff), {'real.ts':[(1,1),(11,11)]})
+        self.assertEqual(DRIVER['changed_ranges'](diff), {'real.ts':[(1,1,'added_modified'),(11,11,'added_modified')]})
 
     def test_native_invoice_addition_does_not_change_legacy_scope(self):
         changes=DRIVER['changed_ranges']('''diff --git a/legacy.ts b/legacy.ts
@@ -72,20 +72,66 @@ diff --git a/new.ts b/new.ts
 +write native invoice
 +handle invoice
 ''')
-        self.assertNotIn(3, [n for a,b in changes['legacy.ts'] for n in range(a,b+1)])
+        self.assertNotIn(3, [n for a,b,kind in changes['legacy.ts'] for n in range(a,b+1)])
         with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_trigger_unchanged'):
             self.check([dict(FINDING,triggerPath='legacy.ts',triggerLine=3)],changes=changes)
 
     def test_report_cannot_cite_different_locations_from_manifest(self):
         with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_report_mismatch'):
-            DRIVER['check_findings']([FINDING],1,{'invoice.ts':[(10,12)]},
+            DRIVER['check_findings']([FINDING],1,{'invoice.ts':[(10,12,'added_modified')]},
                 {'legacy.ts':{3},'invoice.ts':{10}}, {'legacy.ts','invoice.ts'},
                 'legacy.ts:3 omits the claimed changed trigger')
+
+    def test_citation_tokens_reject_numeric_prefix_and_path_suffix(self):
+        findings=[dict(FINDING, path='invoice.ts',line=10)]
+        for report in ('invoice.ts:100','invoice.ts:101','prefix/invoice.ts:10',
+                       'otherinvoice.ts:10','invoice.ts:10suffix'):
+            with self.subTest(report=report), self.assertRaisesRegex(
+                    DRIVER['EvidenceFailure'],'structured_finding_report_mismatch'):
+                DRIVER['check_findings'](findings,1,{'invoice.ts':[(10,12,'added_modified')]},
+                    {'invoice.ts':{10}}, {'invoice.ts'},report)
+        for report in ('`invoice.ts:10`','invoice.ts:10-12','(invoice.ts:10)'):
+            DRIVER['check_findings'](findings,1,{'invoice.ts':[(10,12,'added_modified')]},
+                {'invoice.ts':{10}}, {'invoice.ts'},report)
+        bracket='apps/[id]/a.ts'
+        escaped=dict(FINDING,path=bracket,line=1,triggerPath=bracket,triggerLine=1)
+        DRIVER['check_findings']([escaped],1,{bracket:[(1,1,'added_modified')]},
+            {bracket:{1}}, {bracket},'`apps/[id]/a.ts:1`')
+        with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_report_mismatch'):
+            DRIVER['check_findings']([escaped],1,{bracket:[(1,1,'added_modified')]},
+                {bracket:{1}}, {bracket},'apps/id/a.ts:1')
+        one=dict(FINDING,path='invoice.ts',line=1,triggerLine=1)
+        for report in ('invoice.ts:10','invoice.ts:100'):
+            with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_report_mismatch'):
+                DRIVER['check_findings']([one],1,{'invoice.ts':[(1,1,'added_modified')]},
+                    {'invoice.ts':{1}}, {'invoice.ts'},report)
+
+    def test_deleting_authorization_guard_is_a_valid_blocking_change(self):
+        for start in (0,1):
+            changes=DRIVER['changed_ranges'](f'diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +{start},0 @@\n-authorize();\n')
+            data=fixture(REPORT[:-1]+'1')
+            finding=data[-1]['info']['structured']['criticalFindings'][0]
+            finding.update(triggerKind='deletion_boundary',causalPath='Deleted authorization leaves current handler unguarded')
+            result=DRIVER['checked'](data,'s','p','m',{'sample.txt'},{'sample.txt'},changes=changes)
+            self.assertIn('**Critical Issues**: 1',result)
+            # A verified deletion boundary must not masquerade as an added line.
+            finding['triggerKind']='added_modified'
+            with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_trigger_unchanged'):
+                DRIVER['checked'](data,'s','p','m',{'sample.txt'},{'sample.txt'},changes=changes)
+
+    def test_whole_deleted_file_and_arbitrary_adjacent_line_are_not_invented(self):
+        diff='diff --git a/legacy.ts b/legacy.ts\n--- a/legacy.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n'
+        self.assertEqual(DRIVER['changed_ranges'](diff),{})
+        with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_location'):
+            DRIVER['check_findings']([FINDING],1,{}, {}, {'invoice.ts'})
+        with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_trigger_unchanged'):
+            self.check([dict(FINDING,triggerLine=11,triggerKind='deletion_boundary')],
+                changes={'invoice.ts':[(10,10,'deletion_boundary')]})
 
     def test_verified_critical_and_complete_fail_zero_remain_failures(self):
         for count in (0,1):
             data=fixture(REPORT[:-1]+str(count))
-            result=DRIVER['checked'](data,'s','p','m',{'sample.txt'},{'sample.txt'},changes={'sample.txt':[(1,1)]})
+            result=DRIVER['checked'](data,'s','p','m',{'sample.txt'},{'sample.txt'},changes={'sample.txt':[(1,1,'added_modified')]})
             self.assertIn('**Status**: FAIL',result)
         data=fixture(REPORT[:-1]+'1')
         data[-1]['info']['structured']['criticalFindings']=[]

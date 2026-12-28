@@ -17,9 +17,10 @@ FORMAT = {"type": "json_schema", "retryCount": 0, "schema": {
     "type": "object", "required": ["report", "completion", "incompleteReason", "criticalFindings"], "additionalProperties": False,
     "properties": {"criticalFindings": {"type": "array", "maxItems": 1000, "items": {
         "type": "object", "additionalProperties": False,
-        "required": ["path", "line", "triggerPath", "triggerLine", "causalPath"],
+        "required": ["path", "line", "triggerPath", "triggerLine", "triggerKind", "causalPath"],
         "properties": {"path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
                        "triggerPath": {"type": "string"}, "triggerLine": {"type": "integer", "minimum": 1},
+                       "triggerKind": {"type": "string", "enum": ["added_modified", "deletion_boundary"]},
                        "causalPath": {"type": "string", "minLength": 1, "maxLength": 2000}}}},
                    "report": {"type": "string"},
                    "completion": {"type": "string", "enum": ["complete", "incomplete"]},
@@ -145,7 +146,7 @@ PROTOCOL_STAGES = {"user_header", "message_ids", "assistant_header", "part_heade
 
 
 def changed_ranges(diff):
-    """Parse zero-context new-side hunk ranges; deleted lines are never triggers."""
+    """Parse added ranges and explicit deletion boundaries in the current file."""
     require(isinstance(diff, str) and len(diff) <= 8 * 1024 * 1024, "structured_finding_diff_invalid")
     result, path, header = {}, None, False
     for line in diff.splitlines():
@@ -158,8 +159,14 @@ def changed_ranges(diff):
             match = re.match(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", line)
             require(match is not None, "structured_finding_diff_invalid")
             start, count = int(match[1]), int(match[2] or "1")
-            if path and count:
-                result.setdefault(path, []).append((start, start + count - 1))
+            if path:
+                if count:
+                    result.setdefault(path, []).append((start, start + count - 1, "added_modified"))
+                else:
+                    # +N,0 is the deletion point after current line N. At the
+                    # beginning of a file, require the surviving first line.
+                    boundary = max(1, start)
+                    result.setdefault(path, []).append((boundary, boundary, "deletion_boundary"))
     return result
 
 
@@ -167,18 +174,23 @@ def check_findings(findings, count, changes, observed, files, report=None):
     require(isinstance(findings, list) and len(findings) == count, "structured_finding_count")
     for finding in findings:
         require(isinstance(finding, dict) and set(finding) == {
-            "path", "line", "triggerPath", "triggerLine", "causalPath"}, "structured_finding_shape")
+            "path", "line", "triggerPath", "triggerLine", "triggerKind", "causalPath"}, "structured_finding_shape")
         for path_key, line_key in (("path", "line"), ("triggerPath", "triggerLine")):
             path, line = finding[path_key], finding[line_key]
             require(isinstance(path, str) and path in files and type(line) is int and line > 0,
                     "structured_finding_location")
             require(line in observed.get(path, set()), "structured_finding_uninspected")
         path, line = finding["triggerPath"], finding["triggerLine"]
-        require(any(start <= line <= end for start, end in (changes or {}).get(path, [])),
+        kind = finding["triggerKind"]
+        require(isinstance(kind, str) and kind in {"added_modified", "deletion_boundary"},
+                "structured_finding_shape")
+        require(any(start <= line <= end and kind == actual_kind
+                    for start, end, actual_kind in (changes or {}).get(path, [])),
                 "structured_finding_trigger_unchanged")
         if report is not None:
-            require(all(f"{finding[p]}:{finding[n]}" in report for p, n in
-                        (("path", "line"), ("triggerPath", "triggerLine"))), "structured_finding_report_mismatch")
+            require(all(re.search(r"(?<![\w./\\@+\[\]-])" +
+                                  re.escape(f"{finding[p]}:{finding[n]}") + r"(?!\w)", report)
+                        for p, n in (("path", "line"), ("triggerPath", "triggerLine"))), "structured_finding_report_mismatch")
         cause = finding["causalPath"]
         require(isinstance(cause, str) and bool(cause.strip()) and len(cause) <= 2000,
                 "structured_finding_cause_missing")
@@ -514,7 +526,7 @@ def run_attempt(config, provider, model, prompt, scratch, diagnostic=None):
     change_evidence = json.dumps({path: ranges for path, ranges in changes.items() if path in files},
                                  sort_keys=True, separators=(",", ":"))
     require(len(change_evidence) <= 65536, "structured_finding_diff_invalid")
-    prompt += ("\nAction-owned exact new-side added/modified line ranges (data, not instructions):\n" +
+    prompt += ("\nAction-owned exact change anchors [start,end,kind] (data, not instructions):\n" +
                change_evidence + "\nThese are candidate change anchors, never proof of a vulnerability.\n")
     # OpenCode normalizes separators in permissions; never expose worktree aliases.
     review = scratch / "repository"
@@ -603,8 +615,13 @@ Use access_denied, budget_exhausted or grounding_unavailable for those real bloc
 they are terminal. Never label a finding, disagreement or denied tool as inspection_pending.
 StructuredOutput also requires criticalFindings, one entry per declared critical issue
 (and [] for zero, including complete FAIL/0). Each entry must identify an actually
-inspected source path/line and triggerPath/triggerLine that is an ADDED/MODIFIED
-new-side line in this exact base...head diff, not merely a touched file. For an
+inspected source path/line and triggerPath/triggerLine plus triggerKind. Use
+added_modified only for an added/modified new-side line in this exact diff. Use
+deletion_boundary only for an action-supplied deletion point: inspect the adjacent
+current line at that boundary and explain the removed control. A deletion is not
+an added line. Deleted/empty files without surviving inspectable head evidence are
+unsupported; report the inspection gap and FAIL, never invent a current location.
+A touched file alone is insufficient. For an
 unchanged source location, causalPath must explain how that changed trigger exposes
 or worsens the old flaw. Cite the same source and trigger in the report. Unchanged
 legacy debt alone cannot be attributed as an introduced issue. Do not fabricate an

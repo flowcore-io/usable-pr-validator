@@ -34,7 +34,7 @@ def fixture(report=REPORT):
     if match and int(match[1]):
         final["info"]["structured"]["report"] += "\nsample.txt:1\n"
         final["info"]["structured"]["criticalFindings"] = [
-            {"path": "sample.txt", "line": 1, "triggerPath": "sample.txt", "triggerLine": 1,
+            {"path": "sample.txt", "line": 1, "triggerPath": "sample.txt", "triggerLine": 1, "triggerKind": "added_modified",
              "causalPath": "Changed caller exposes the inspected unsafe operation"} for _ in range(int(match[1]))]
     final["parts"][0]["state"]["input"] = final["info"]["structured"]
     final["parts"].append({"id": "narration", "messageID": "last", "sessionID": "s",
@@ -45,7 +45,7 @@ def fixture(report=REPORT):
 
 
 def evaluate(messages):
-    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"}, changes={"sample.txt": [(1, 1)]})
+    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"}, changes={"sample.txt": [(1, 1, "added_modified")]})
     return PARSE(report)
 
 

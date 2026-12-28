@@ -114,8 +114,12 @@ def probe(server):
                       OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_AUTOUPDATE="true")
     git = driver["git"]
     git("init", "-q")
+    Path("legacy.ts").write_text("authorize();\nhandle();\n")
+    git("add", "legacy.ts")
     git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-        "commit", "--allow-empty", "-qm", "base")
+        "commit", "-qm", "base")
+    Path("legacy.ts").write_text("handle();\n")
+    git("add", "legacy.ts")
     target = "apps/web/src/app/services/[serviceId]/page.tsx"
     Path(target).parent.mkdir(parents=True)
     Path(target).write_text("SYNTHETIC_READ_CANARY\n")
@@ -170,7 +174,7 @@ def probe(server):
         print(model, "verified read, schema and FAIL/0")
         # Real client must carry a valid critical manifest through StructuredOutput.
         server.report = REPORT[:-1] + "1\n" + target + ":1\n"
-        server.findings = [{"path": target, "line": 1, "triggerPath": target, "triggerLine": 1,
+        server.findings = [{"path": target, "line": 1, "triggerPath": target, "triggerLine": 1, "triggerKind": "added_modified",
                             "causalPath": "The added synthetic caller exposes an unsafe operation"}]
         with tempfile.TemporaryDirectory() as tmp:
             result = driver["run"](config, "openrouter", model, "Inspect the changed fixture and report.", Path(tmp))
@@ -184,6 +188,15 @@ def probe(server):
             assert exc.args == ("structured_finding_uninspected",), exc.args
         else:
             raise AssertionError("Uninspected finding trigger accepted")
+        server.target = "legacy.ts"
+        server.report = REPORT[:-1] + "1\nlegacy.ts:1\n"
+        server.findings = [{"path":"legacy.ts", "line":1, "triggerPath":"legacy.ts", "triggerLine":1,
+                            "triggerKind":"deletion_boundary", "causalPath":"Removed authorization exposes the remaining handler"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config,"openrouter",model,"Inspect legacy.ts and report the removed authorization.",Path(tmp))
+        assert parse(result)["critical_issues"] == 1
+        server.target = target
+        print(model, "verified deletion-only authorization finding remains blocking")
         server.report, server.findings = REPORT, []
         print(model, "verified critical provenance and rejected uninspected trigger")
 
