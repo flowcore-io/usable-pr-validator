@@ -194,6 +194,8 @@ The CLI validation path also logs the existing content-free grounding diagnostic
 
 The diagnostic fallback distinguishes UUID presence in search text or prefetched grounding text from a structured result ID. These text labels do not establish fragment identity, workspace membership or permission to read it. Scans are bounded; an unmatched ID may be outside the scanned text.
 
+A terminal tool turn without the required structured answer is incomplete output, including when a `StructuredOutput` tool input exists. It is never treated as a report. The existing bounded retry starts a fresh isolated review; it does not resume or accept partial evidence. Unresolved failed reads still block before this classification. Other missing protocol fields fail closed with the fixed `structured_message_field_missing` code, without exposing field names or transcript values. Explicit malformed answers, identity/tool/read mismatches and grounding failures remain blocking. This handles a reproducible verifier `KeyError`; redacted historical failure metadata alone does not prove which field was absent in a particular hosted run.
+
 For an offline adapter check, run `python3 tests/structured_loopback.py` with OpenCode 1.18.17 on PATH. The probe uses a temporary Git fixture, synthetic catalog and loopback provider responses. It does not certify hosted provider compatibility.
 
 For a bounded live check on an authorized same-repository PR, include `<!-- verify-structured-openrouter -->` in the PR body before opening or synchronizing it. Remove the marker after the check to avoid repeat calls. The two **Structured compatibility** jobs run the validation driver separately for Haiku 4.5 and GPT-5 mini on an isolated synthetic Git change. They require successful execution, one verified changed-file read, both scoped search function names in the private report, and PASS with zero critical issues. Each job has a three-minute validation budget and disables action retries and fallback. The configured workspace exposes tool schemas only. Any permission request stops the review. No report is posted or uploaded. The fixture tests transport compatibility. It does not assess the PR or verify access to fragment content. The three legacy integration jobs use the default CLI settings and tolerate action failures.
@@ -858,6 +860,52 @@ contain no rejected content and do not change retry or acceptance policy.
 Unexpected local failures also expose allowlisted phase and exception-category
 labels, never exception messages, field names, paths or response bodies. They remain
 terminal; the labels identify the last operation attempted, not a proven root cause.
+Structured verifier failures additionally carry `verification_diagnostics`, at most
+four allowlisted records per metadata event. Verdict-shape records contain counts
+(capped at1,000) for status/critical fields and status locations (outcome, grounding,
+other), plus a truncation flag; scans stop at1,048,576 characters. Tool-failure
+records contain a fixed tool category, an error-string pattern category, grounding
+argument shape (UUID/workspace-ID/invalid), and a truncation flag. Error-string
+classification scans at most65,536 characters and is only a diagnostic hint, not
+proof of an HTTP cause or input to retry/acceptance decisions. Missing expected
+protocol fields also publish a fixed inspection stage and allowlisted field category
+(e.g. assistant-header/completion or read-evidence/read-path). Unknown KeyError keys
+map to `other`; exception names/values and arbitrary object keys are never copied.
+The context is per invocation, not global. A second strict
+publication allowlist rejects unknown keys, prose, invalid enum values and
+unbounded counts. Queries, error messages, report text, filenames, URLs and UUIDs
+are never exported. Valid FAIL/0, one terminal verdict, successful approved reads,
+discovery, grounding and retry/fallback policies are unchanged.
+
+Failed structured attempts are **not durably retained**. Session events are held
+in memory; the OpenCode snapshot/cache/database live in a TemporaryDirectory that
+is removed on return or exception. The shell truncates private stdout/stderr for
+each attempt and removes its mode700 directory on exit. Only checked final reports
+(or action-generated error metadata) can become artifacts. Encrypted final-report
+export does not capture rejected attempts. The former “retained privately” log
+message was misleading; operational logs now call the output ephemeral. The safe
+metadata is emitted for each failed attempt before fallback can overwrite files.
+
+For Ops PR142 run52115330263, the primary duplicate-status error and configured
+fallback discovery-tool error are confirmed publicly, but their exact historical
+content/cause was not retained. Artifact inventory contained sanitized stage
+reports only. Synthetic tests reproduce both failure classes; they do not recover
+or establish that historical cause. A reviewed immutable consumer pin and controlled
+fresh hosted validation are required to collect new diagnostic evidence. Never
+clear those failures by deleting competing statuses, accepting failed discovery,
+changing models, exposing raw transcripts or bypassing grounding.
+
+The controlled Ops142 run52119231770 rejected a missing expected protocol field
+without enough shape information under the earlier diagnostic version. The new
+stage/category mapping covers every dictionary-access group in the verifier and is
+independently allowlisted by the public summarizer. It does not infer the historical
+missing key. The pinned [OpenCode1.18.17 session schema](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/schema/src/v1/session.ts)
+permits incomplete Assistant timing/finish fields and failed tool states without
+output. Incomplete assistants remain unreviewable and terminal; a failed approved
+read without output remains blocking until a successful nonempty read of the same
+file. Synthetic protocol tests verify both behaviors. No new retry or fallback is
+permitted for a missing-field failure.
+
 Denied-read provenance also compares UUIDs privately with the review prompt,
 completed file reads and completed additional fragment output. These text labels
 prove only string presence. Each input is capped at 1,048,576 characters and their
@@ -1222,3 +1270,200 @@ artifact's workflow/run/head provenance and investigate the cited code. Encrypti
 protects confidentiality and ciphertext integrity; it does not authenticate a
 reviewer's identity or make a finding correct. Do not paste decrypted content into
 public comments, logs, or a public validator PR.
+
+### Pinned read arguments and pathless failures
+
+OpenCode 1.18.17's [read parameters](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/tool/read.ts)
+require `filePath`; optional `offset`/`limit` are nonnegative integers. The
+[tool wrapper](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/tool/tool.ts)
+decodes arguments before execution. The
+[processor](https://github.com/anomalyco/opencode/blob/v1.18.17/packages/opencode/src/session/processor.ts)
+starts pending calls with empty input and preserves the existing input on failure.
+Thus a failed call can lack a usable path; that is not evidence of a successful read.
+The action-owned prompt now supplies the pinned argument contract explicitly.
+
+A missing/invalid path stays nonretryable and fail-closed, even if a later call
+successfully reads another approved file. The verifier never infers the failed
+call's target. Existing recovery for a known approved path still requires a later
+successful nonempty read of that same file. Bounded protocol diagnostics distinguish
+`read_status` (`error`/`completed`) and `input_shape` (`empty`, `nonobject`,
+`missing_path`, `invalid_path`), with a second exact publication allowlist. No keys,
+paths, error text or argument values are published. The controlled consumer failure
+identified the path access, but did not establish its status or argument shape;
+these source facts must not be presented as its proven historical cause.
+
+The action-owned `grounding_fragment` tool advertises the reader's shared UUID
+pattern and exact 36-character bounds, with only one required `uuid` property.
+Instructions distinguish a verified fragment identity from workspace IDs, titles,
+URLs and placeholders. Missing, non-object, extra-field, non-string and malformed
+UUID arguments receive fixed validation messages; supplied keys/values are never
+echoed. Every malformed call still enters the reader with an invalid sentinel and
+writes a failed ledger entry before any request. Prefetch success and later reads
+cannot clear it. This also closes the prior non-object adapter exception path that
+could bypass that failed-read ledger entry. No failed grounding is forgiven.
+
+Structured-mode prompt assembly selects the MCP `grounding_fragment` transport;
+legacy clients retain the Python reader command. Previously the common prefetched
+section advertised a shell command even while the structured driver denied shells.
+A regression executes both generated transport branches and rejects the conflicting
+command in structured mode. This is a reproduced instruction conflict, not proof
+of what argument was supplied in a historical failed review.
+
+Pinned OpenCode source tracing: `mcp/catalog.ts` converts the catalog schema to an
+object and forwards `args || {}` to `client.callTool`; `session/tools.ts` applies
+`ProviderTransform.schema` before wrapping execution and forwards the argument
+object. The inspected `provider/transform.ts` paths do not rename `uuid`. The
+credential-free `tests/structured_loopback.py` probe now asserts the actual
+model-facing fragment UUID schema, after those transformations, against the adapter.
+It runs in deterministic hosted CI with OpenCode 1.18.17 (install scripts disabled)
+and local synthetic model/MCP servers, without provider/workspace credentials.
+No historical malformed argument or successful live-model review is inferred from
+this offline probe; its hosted result must pass before adoption.
+
+The Linux offline probe installs `opencode-linux-x64-baseline@1.18.17` directly
+with lifecycle scripts disabled, and invokes its native `bin/opencode` through
+PATH. The `opencode-ai@1.18.17` npm command points to `bin/opencode.exe`, which
+requires postinstall replacement; installing that wrapper with scripts disabled
+left an unexecutable placeholder on Linux. This correction affects only the
+credential-free probe, not production action client installation or review gates.
+
+
+### Explicit structured completion
+
+The action-owned structured object requires `report`, `completion`,
+`incompleteReason` and `criticalFindings`. Completed reviews use `complete`/`none`; their exact report
+verdict is final, including FAIL with zero critical issues. Words in report prose
+never choose recovery. Missing or contradictory fields fail closed.
+
+`incomplete`/`inspection_pending` with a parsed FAIL/0 report can request one
+fresh, isolated review of the entire assigned stage on the same configured model.
+The separately verified missing-changed-inspection case below shares this budget.
+This is capped at two total sessions and respects `max-retries: 0` (one session).
+The original caller hard timeout covers both; no completion-specific fallback or
+outer retry is requested on exhaustion. No partial report/evidence is carried into
+the fresh session. It must perform its own approved successful reads, and full
+ledger grounding is required. A positive critical count, PASS+incomplete, denied
+access, budget exhaustion, failed grounding, malformed report, identity mismatch
+or failed/unapproved tool remains terminal. An exhausted completion attempt returns
+fixed nonretryable `structured_review_incomplete`, never a report or fabricated PASS.
+
+The real-client credential-free loopback now exercises incomplete then fresh
+complete FAIL/0, genuine complete FAIL/0 with no retry, and terminal exhaustion for
+both synthetic routes. Its test-program alarm is180seconds for the expanded matrix;
+production review deadlines and model choices are unchanged. This protocol does
+not certify model assertions or prove that a historical premature stop is fixed;
+consumer hosted verification remains necessary after independent immutable review.
+
+### Final read/output evidence diagnostics
+
+`structured_read_or_final_missing` remains terminal and nonretryable for final
+shape/input mismatches, complete FAIL/0 or positive findings without inspection.
+Only the measured zero-finding missing-inspection case described below is routed
+to the existing shared fresh-review budget before acceptance.
+Its optional `verification_diagnostics.final_evidence` contains only four fixed
+shape facts: `approved_changed_read` (boolean), `tool_count` (`zero`, `one`, or
+`multiple`), `structured_output_only` (boolean), and `exact_input_match` (boolean).
+The summarizer independently rejects extra fields, arbitrary strings and wrong
+types. No report, path, tool arguments or identifier is published. These facts
+locate a rejected acceptance condition; they do not infer a historical cause or
+make an unread/forged report valid. Successful read, identity, tool status,
+completion, final-object equality and grounding requirements are unchanged.
+
+### Critical finding change attribution
+
+Structured reviews require `criticalFindings` alongside the report and completion
+fields. Its entry count must equal the declared critical count; zero (including
+complete FAIL/0) uses an empty array. Each entry contains `path`, `line`,
+`triggerPath`, `triggerLine`, `triggerKind` and a nonempty `causalPath` explanation. Both locations
+must be approved snapshot lines actually returned by successful reads and cited
+in the report using an exact path/line citation token (line 1 is not line 10/100,
+and a suffix inside another path is not a citation). `triggerKind=added_modified`
+requires an actual added/modified new-side hunk line. `deletion_boundary` instead
+requires a deletion-only hunk boundary from the exact diff and inspection of the
+surviving adjacent head line: `+N,0` selects current line N, or line 1 for `+0,0`.
+The two kinds cannot substitute for one another; an arbitrary unchanged line in a
+touched file is insufficient. The action supplies typed anchors as bounded data.
+Whole deleted files and empty files lacking surviving inspectable head evidence
+are currently unsupported and remain terminal/incomplete, never forced PASS or
+fabricated current lines. `--no-renames` treats a rename as delete/add, so its new
+path can be inspected and its actual additions used as typed change evidence.
+
+This checks attribution evidence, not the truth of an attack or causal narrative.
+The reviewer must still demonstrate how a changed caller/configuration/dependency
+exposes an unchanged flaw. An unchanged legacy database envelope alone cannot be
+reported as introduced by native invoice registration. A changed caller exposing
+that envelope remains a valid blocking finding. Unsupported provenance rejects
+with fixed `structured_finding_*` codes; it never drops entries, rewrites FAIL,
+automatically retries a positive finding or accepts incomplete grounding. Existing
+completion recovery applies only to its original zero-finding incomplete state.
+
+The synthetic real-client probe exercises the new nested schema with a valid
+critical finding, preserves a deletion-only removed-authorization finding, and
+rejects an uninspected trigger, in addition to preserving
+complete FAIL/0, explicit incomplete recovery and exhaustion. These are offline
+synthetic-provider sessions, not successful live provider reviews.
+
+### Incomplete review failure classification
+
+`structured_review_incomplete` now supplies fixed
+`verification_diagnostics.completion_failure`: `reason` is one of the existing
+structured reasons (`inspection_pending`, `access_denied`, `budget_exhausted`,
+`grounding_unavailable`, or the action-measured `missing_changed_inspection`); `attempts_used` is 1 or 2; and `recovery_used` is a
+consistent boolean. The reason is the reviewer's declared completion state, not
+proof of an actual permission denial, elapsed deadline or ledger failure. In
+particular, declared `budget_exhausted` is distinct from the shell deadline.
+
+This distinguishes designated unfinished-inspection exhaustion from declared hard
+blockers without exporting private reports, paths, arguments or arbitrary reason
+text. The second publication allowlist rejects unknown fields, wrong types and
+inconsistent counts. MAX_RETRIES=0 still permits one attempt; otherwise completion
+recovery remains capped at two total attempts within the existing shared shell
+deadline. All actual identity/read/final/grounding failures and genuine complete
+FAIL/0 or positive findings retain their existing behavior. No retry, timeout,
+model or source scope changes are made by these diagnostics; the separate measured-inspection recovery is described below.
+
+### Authoritative missing changed-file inspection
+
+The action supplies a bounded list of approved changed-file candidates for the
+assigned-stage inspection. A final object with valid identity, tool shape, exact
+input parity and valid report but **no successful changed-file read** cannot be
+accepted. Only complete PASS/0 or explicitly unfinished inspection FAIL/0 with
+an empty critical manifest and no read-error history can use one fresh same-model
+whole review under the existing shared two-attempt cap/deadline. Its prior attempt
+contributes no inspection evidence. Complete FAIL/0, positive critical findings,
+malformed completion/manifest and actual read/discovery/identity/grounding errors
+remain terminal. Exhaustion is nonretryable with measured reason
+`missing_changed_inspection`, distinct from model-declared completion reasons.
+
+This recovery shares the original budget with explicit unfinished inspection;
+it is not an additional retry allowance. A fresh accepted attempt must independently
+read approved changed source, satisfy all provenance/final checks and pass grounding
+again. MAX_RETRIES=0 disables this fresh attempt. The pinned-client probe exercises
+no-read PASS rejection/recovery/exhaustion and verifies that complete FAIL/0 and
+positive findings are never discarded to obtain PASS.
+
+The submitted finding schema also couples trigger path, line interval and kind to
+the action's exact verified diff ranges. A touched-but-unchanged line is not an
+advertised trigger. Added lines and deletion boundaries remain distinct choices;
+unchanged source locations still require a real changed causal trigger. This is
+input validation, not finding recovery or automatic withdrawal. The independent
+inspection/provenance/count/verdict checks still reject forged or mixed findings.
+The generated schema is bounded to 256 KiB and fails closed above that budget.
+The pinned-client loopback verifies that the exact generated schema reaches the
+native StructuredOutput tool; hosted proof is required before consumer adoption.
+
+
+### Published infrastructure-error eligibility
+
+`published-error-advisory-eligible` is an opt-in caller-policy signal, not a
+passing verdict. It is true only when Run Validation produced explicit `error`,
+`complete` grounding and a ready report, its normal/encrypted (if requested)
+artifacts uploaded, the configured `update`/`new` PR comment succeeded, and cleanup
+succeeded. Missing/unknown/skipped signals deny eligibility; comment-mode `none`
+does not qualify. Setup failures skip normal validation and cannot qualify.
+The signal is emitted after cleanup and before the unchanged fail-on-critical
+step. Default action failure behavior is unchanged, including completed FAIL/0.
+Callers must separately enforce security FAIL verdicts, missing/unknown outputs,
+incomplete grounding, setup and publication failures. Any ERROR treated advisory
+must be displayed as **INCOMPLETE REVIEW**, never PASS. No parser, provider,
+inspection, read, finding, grounding or retry behavior changes with this output.

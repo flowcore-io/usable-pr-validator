@@ -39,8 +39,14 @@ class Fixture(BaseHTTPRequestHandler):
             tool_replies = sum(m["role"] == "tool" for m in body["messages"])
             recover = getattr(self.server, "recover_read", False)
             read = tool_replies < (2 if recover else 1)
+            if read and getattr(self.server,"skip_reads",0):
+                self.server.skip_reads -= 1
+                read = False
             name = "read" if read else "StructuredOutput"
-            args = {"filePath": self.server.target} if read else {"report": self.server.report}
+            args = {"filePath": self.server.target} if read else {"report": self.server.report, "completion": "complete", "incompleteReason": "none", "criticalFindings": getattr(self.server, "findings", [])}
+            if not read and getattr(self.server, "incomplete_reports", 0):
+                self.server.incomplete_reports -= 1
+                args.update(completion="incomplete", incompleteReason=getattr(self.server,"incomplete_reason","inspection_pending"))
             if recover and read and tool_replies == 0:
                 if recover == "missing":
                     args["filePath"] = "does-not-exist.txt"
@@ -111,8 +117,12 @@ def probe(server):
                       OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_AUTOUPDATE="true")
     git = driver["git"]
     git("init", "-q")
+    Path("legacy.ts").write_text("authorize();\nhandle();\n")
+    git("add", "legacy.ts")
     git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-        "commit", "--allow-empty", "-qm", "base")
+        "commit", "-qm", "base")
+    Path("legacy.ts").write_text("handle();\n")
+    git("add", "legacy.ts")
     target = "apps/web/src/app/services/[serviceId]/page.tsx"
     Path(target).parent.mkdir(parents=True)
     Path(target).write_text("SYNTHETIC_READ_CANARY\n")
@@ -135,6 +145,8 @@ def probe(server):
     separator_lookalike = target.replace("/", "\\")
     Path(separator_lookalike).write_text("DENIED_READ_CANARY")
     os.environ["USABLE_GROUNDING_LEDGER"] = str(Path.cwd() / "ledger")
+    Path("required").write_text("")
+    os.environ["USABLE_REQUIRED_FRAGMENTS_FILE"] = str(Path.cwd() / "required")
     mcp_calls = Path.cwd() / "mcp-calls"
     for model in MODELS:
         replies.clear()
@@ -155,8 +167,45 @@ def probe(server):
             for name, schema in tools.items():
                 assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
-            assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
+            expected_format = driver["finding_format"](
+                driver["changed_ranges"](git("diff", "--no-renames", "--unified=0", "HEAD~1...HEAD", "--")),
+                driver["checkout"]()[2])
+            assert tools["StructuredOutput"] == expected_format["schema"]
+            advertised = tools["grounding_fragment"]
+            expected = runpy.run_path(str(ROOT / "scripts/fragment-tool.py"))["TOOL"]["inputSchema"]
+            assert advertised["required"] == ["uuid"]
+            assert advertised["additionalProperties"] is False
+            assert advertised["properties"]["uuid"] == expected["properties"]["uuid"]
+
         print(model, "verified read, schema and FAIL/0")
+        # Real client must carry a valid critical manifest through StructuredOutput.
+        server.report = REPORT[:-1] + "1\n" + target + ":1\n"
+        server.findings = [{"path": target, "line": 1, "triggerPath": target, "triggerLine": 1, "triggerKind": "added_modified",
+                            "causalPath": "The added synthetic caller exposes an unsafe operation"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect the changed fixture and report.", Path(tmp))
+        assert parse(result)["critical_issues"] == 1
+        # A touched file is insufficient: an uninspected/nonchanged line remains terminal.
+        server.findings[0]["triggerLine"] = 2
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect the changed fixture and report.", Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_finding_uninspected",), exc.args
+        else:
+            raise AssertionError("Uninspected finding trigger accepted")
+        server.target = "legacy.ts"
+        server.report = REPORT[:-1] + "1\nlegacy.ts:1\n"
+        server.findings = [{"path":"legacy.ts", "line":1, "triggerPath":"legacy.ts", "triggerLine":1,
+                            "triggerKind":"deletion_boundary", "causalPath":"Removed authorization exposes the remaining handler"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config,"openrouter",model,"Inspect legacy.ts and report the removed authorization.",Path(tmp))
+        assert parse(result)["critical_issues"] == 1
+        server.target = target
+        print(model, "verified deletion-only authorization finding remains blocking")
+        server.report, server.findings = REPORT, []
+        print(model, "verified critical provenance and rejected uninspected trigger")
+
         for recovery in ("offset", "missing", "directory"):
             replies.clear()
             server.recover_read = recovery
@@ -171,6 +220,82 @@ def probe(server):
             finally:
                 server.recover_read = False
             print(model, "verified", recovery, "read recovery without changing FAIL/0")
+    # These are real pinned-client sessions, but local synthetic model output.
+    for model in MODELS:
+        server.target, server.report = target, REPORT
+        server.incomplete_reports = 1
+        seen.clear()
+        replies.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        assert result == REPORT and parse(result)["status"] == "failed"
+        assert len(seen) == 4 and len(replies) == 2
+        assert all("SYNTHETIC_READ_CANARY" in value for value in replies)
+        print(model, "verified explicit incomplete then fresh complete FAIL/0")
+        server.incomplete_reports = 2
+        seen.clear()
+        replies.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect " + target, Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert len(seen) == 4 and len(replies) == 2
+            assert exc.diagnostics == {"completionFailure": {
+                "reason":"inspection_pending","attempts_used":2,"recovery_used":True}}
+        else:
+            raise AssertionError("Incomplete review accepted after exhaustion")
+        print(model, "verified completion exhaustion remains terminal")
+        server.incomplete_reports, server.incomplete_reason = 1, "budget_exhausted"
+        seen.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert exc.diagnostics == {"completionFailure": {
+                "reason":"budget_exhausted","attempts_used":1,"recovery_used":False}}
+            assert len(seen) == 2
+        else:
+            raise AssertionError("Declared hard blocker accepted or retried")
+        finally:
+            server.incomplete_reason = "inspection_pending"
+        print(model,"verified declared completion blocker differs from recovery exhaustion")
+
+    server.incomplete_reports = 0
+    for model in MODELS:
+        server.target, server.report, server.findings = target, REPORT.replace("FAIL","PASS"), []
+        server.skip_reads = 1
+        seen.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result=driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+        assert parse(result)["passed"] and len(seen)==3
+        server.skip_reads = 2
+        seen.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert exc.diagnostics == {"completionFailure":{
+                "reason":"missing_changed_inspection","attempts_used":2,"recovery_used":True}}
+            assert len(seen)==2
+        else: raise AssertionError("No-read output accepted at exhaustion")
+        for count in (0,1):
+            server.report = REPORT[:-1]+str(count)+"\n"+target+":1\n"
+            server.findings = ([{"path":target,"line":1,"triggerPath":target,"triggerLine":1,
+                "triggerKind":"added_modified","causalPath":"Changed unsafe fixture"}] if count else [])
+            server.skip_reads=1
+            seen.clear()
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+            except driver["EvidenceFailure"] as exc:
+                assert exc.args == ("structured_read_or_final_missing",)
+                assert len(seen)==1
+            else: raise AssertionError("A complete FAIL finding was discarded")
+        server.report,server.findings,server.skip_reads=REPORT,[],0
+        print(model,"verified missing-inspection fresh read, shared exhaustion and terminal findings")
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()
@@ -184,6 +309,10 @@ def probe(server):
             print("Rejected unsupported evidence:", server.target)
         else:
             raise AssertionError("Uninspected report accepted")
+    # The prior negative grounding test deliberately poisoned its invocation's
+    # ledger. Start the independent catalog scenario with its own empty ledger;
+    # never clear a ledger inside run() or completion recovery.
+    Path("ledger").unlink(missing_ok=True)
     # Catalog-only sessions must expose both schemas but never run discovery.
     os.environ["OPENCODE_CATALOG_ONLY"] = "true"
     server.target = target
@@ -203,7 +332,7 @@ def probe(server):
                 assert tools[name]["properties"]["query"]["type"] == "string"
         assert not mcp_calls.exists()
     server.report = REPORT
-    Path("ledger").unlink()
+    Path("ledger").unlink(missing_ok=True)
     for server.target in (target, "fragment", *catalog.split()):
         replies.clear()
         try:
@@ -242,7 +371,9 @@ if __name__ == "__main__":
     os.environ.clear()
     os.environ.update(safe)
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(60)
+    # Expanded independent sessions reached this harness alarm during catalog setup
+    # after all recovery assertions passed; production deadlines are unchanged.
+    signal.alarm(180)
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory() as work:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         old = Path.cwd()

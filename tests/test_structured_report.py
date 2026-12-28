@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,14 @@ def fixture(report=REPORT):
         return {"info": info, "parts": [part]}
 
     final = assistant("last", "StructuredOutput", {"report": report})
-    final["info"]["structured"] = {"report": report}
+    final["info"]["structured"] = {"report": report, "completion": "complete", "incompleteReason": "none", "criticalFindings": []}
+    match = re.search(r"Critical Issues\*\*: ([0-9]+)", report)
+    if match and int(match[1]):
+        final["info"]["structured"]["report"] += "\nsample.txt:1\n"
+        final["info"]["structured"]["criticalFindings"] = [
+            {"path": "sample.txt", "line": 1, "triggerPath": "sample.txt", "triggerLine": 1, "triggerKind": "added_modified",
+             "causalPath": "Changed caller exposes the inspected unsafe operation"} for _ in range(int(match[1]))]
+    final["parts"][0]["state"]["input"] = final["info"]["structured"]
     final["parts"].append({"id": "narration", "messageID": "last", "sessionID": "s",
                            "type": "text", "text": "I finished inspecting the fixture."})
     return [{"info": {"role": "user", "id": "user", "sessionID": "s"},
@@ -37,11 +45,50 @@ def fixture(report=REPORT):
 
 
 def evaluate(messages):
-    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"})
+    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"}, changes={"sample.txt": [(1, 1, "added_modified")]})
     return PARSE(report)
 
 
 class StructuredTests(unittest.TestCase):
+    def test_missing_terminal_structured_field_with_tools_is_incomplete_not_keyerror(self):
+        for tool in ("read", "StructuredOutput", "grounding_fragment"):
+            messages = fixture()
+            del messages[-1]["info"]["structured"]
+            messages[-1]["parts"][0]["tool"] = tool
+            with self.assertRaises(DRIVER["IncompleteReport"]):
+                evaluate(messages)
+
+    def test_missing_protocol_fields_fail_closed_without_disclosing_field_names(self):
+        for location, key in ((0, "id"), (1, "providerID"), (2, "time")):
+            messages = fixture()
+            del messages[location]["info"][key]
+            with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "^structured_message_field_missing$"):
+                evaluate(messages)
+        messages = fixture()
+        messages[1]["parts"][0]["state"]["input"] = {CANARY: CANARY}
+        with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "^structured_message_field_missing$"):
+            evaluate(messages)
+
+    def test_missing_terminal_does_not_clear_failed_reads_or_accept_malformed_output(self):
+        messages = fixture()
+        messages[1]["parts"][0]["state"]["status"] = "error"
+        del messages[-1]["info"]["structured"]
+        with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "structured_read_error"):
+            evaluate(messages)
+        for tool, status, code in (("read", "error", "structured_read_error"),
+                                   ("bash", "completed", "structured_tool_unapproved")):
+            messages = fixture()
+            del messages[-1]["info"]["structured"]
+            messages[-1]["parts"][0].update(tool=tool)
+            messages[-1]["parts"][0]["state"]["status"] = status
+            with self.assertRaisesRegex(DRIVER["EvidenceFailure"], code):
+                evaluate(messages)
+        for value in (None, {}, {"report": 1}):
+            messages = fixture()
+            messages[-1]["info"]["structured"] = value
+            with self.assertRaisesRegex(DRIVER["EvidenceFailure"], "structured_final_object"):
+                evaluate(messages)
+
     def test_failed_id_provenance_distinguishes_structured_fields_from_text(self):
         from contextlib import redirect_stderr
         identity = "11111111-1111-4111-8111-111111111111"
@@ -422,7 +469,7 @@ class StructuredTests(unittest.TestCase):
                     with self.assertRaisesRegex(OSError, "stop before server"):
                         DRIVER["run"]({"mcp": {}}, "p", "m", "fixture", scratch, diagnostic)
                 self.assertEqual(diagnostic, {"phase": "startup"})
-                snapshot = scratch / "repository"
+                snapshot = scratch / "completion-0" / "repository"
                 self.assertEqual(server.call_args.kwargs["cwd"], snapshot)
                 copied = {str(path.relative_to(snapshot)) for path in snapshot.rglob("*")
                           if path.is_file() and ".git" not in path.relative_to(snapshot).parts}
