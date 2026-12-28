@@ -7,6 +7,34 @@ FINDING = {'path':'legacy.ts','line':3,'triggerPath':'invoice.ts','triggerLine':
            'causalPath':'Changed caller forwards unauthenticated input into the old unsafe writer'}
 
 class ProvenanceTests(unittest.TestCase):
+    def test_advertised_schema_couples_exact_path_line_and_kind(self):
+        original = copy.deepcopy(DRIVER['FORMAT'])
+        schema = DRIVER['finding_format']({'invoice.ts': [(10,12,'added_modified')],
+            'legacy.ts': [(3,3,'deletion_boundary')], 'private.ts': [(1,9,'added_modified')]},
+            {'invoice.ts','legacy.ts'})['schema']
+        choices = schema['properties']['criticalFindings']['items']['anyOf']
+        self.assertEqual(len(choices), 2)
+        def advertised(path,line,kind):
+            return any(path in c['properties']['triggerPath']['enum'] and
+                type(line) is int and c['properties']['triggerLine']['minimum'] <= line <= c['properties']['triggerLine']['maximum'] and
+                kind in c['properties']['triggerKind']['enum'] for c in choices)
+        self.assertTrue(advertised('invoice.ts',10,'added_modified'))
+        self.assertTrue(advertised('legacy.ts',3,'deletion_boundary'))
+        for args in [('legacy.ts',3,'added_modified'),('invoice.ts',3,'added_modified'),
+                     ('invoice.ts',15,'added_modified'),('private.ts',1,'added_modified')]:
+            self.assertFalse(advertised(*args))
+        self.assertEqual(DRIVER['FORMAT'],original)
+        self.assertEqual(DRIVER['finding_format']({},set())['schema']['properties']['criticalFindings']['maxItems'],0)
+
+    def test_schema_generation_never_drops_findings_or_bypasses_independent_gate(self):
+        DRIVER['finding_format']({'invoice.ts':[(10,12,'added_modified')]},{'invoice.ts'})
+        # Even a caller ignoring the advertised schema still fails independently.
+        invalid = dict(FINDING, triggerPath='legacy.ts', triggerLine=3)
+        for findings in [[invalid], [FINDING, invalid], [invalid, FINDING]]:
+            with self.assertRaisesRegex(DRIVER['EvidenceFailure'],'structured_finding_trigger_unchanged'):
+                self.check(findings,len(findings))
+        self.check([FINDING])
+
     def check(self, findings, count=1, changes=None, observed=None):
         return DRIVER['check_findings'](findings,count, changes or {'invoice.ts':[(10,12,'added_modified')]},
             observed or {'legacy.ts':{3},'invoice.ts':{10,11,12,15}}, {'legacy.ts','invoice.ts'})

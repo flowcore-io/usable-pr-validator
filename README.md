@@ -1441,3 +1441,13 @@ read approved changed source, satisfy all provenance/final checks and pass groun
 again. MAX_RETRIES=0 disables this fresh attempt. The pinned-client probe exercises
 no-read PASS rejection/recovery/exhaustion and verifies that complete FAIL/0 and
 positive findings are never discarded to obtain PASS.
+
+The submitted finding schema also couples trigger path, line interval and kind to
+the action's exact verified diff ranges. A touched-but-unchanged line is not an
+advertised trigger. Added lines and deletion boundaries remain distinct choices;
+unchanged source locations still require a real changed causal trigger. This is
+input validation, not finding recovery or automatic withdrawal. The independent
+inspection/provenance/count/verdict checks still reject forged or mixed findings.
+The generated schema is bounded to 256 KiB and fails closed above that budget.
+The pinned-client loopback verifies that the exact generated schema reaches the
+native StructuredOutput tool; hosted proof is required before consumer adoption.

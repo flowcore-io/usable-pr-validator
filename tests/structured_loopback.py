@@ -167,7 +167,10 @@ def probe(server):
             for name, schema in tools.items():
                 assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
                 assert schema["type"] == "object" and set(schema["required"]) <= set(schema["properties"])
-            assert tools["StructuredOutput"] == driver["FORMAT"]["schema"]
+            expected_format = driver["finding_format"](
+                driver["changed_ranges"](git("diff", "--no-renames", "--unified=0", "HEAD~1...HEAD", "--")),
+                driver["checkout"]()[2])
+            assert tools["StructuredOutput"] == expected_format["schema"]
             advertised = tools["grounding_fragment"]
             expected = runpy.run_path(str(ROOT / "scripts/fragment-tool.py"))["TOOL"]["inputSchema"]
             assert advertised["required"] == ["uuid"]

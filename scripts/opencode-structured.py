@@ -174,6 +174,30 @@ def changed_ranges(diff):
     return result
 
 
+def finding_format(changes, files):
+    """Advertise only verified trigger tuples; independent verification still applies."""
+    result = copy.deepcopy(FORMAT)
+    findings = result["schema"]["properties"]["criticalFindings"]
+    template = findings["items"]
+    choices = []
+    for path, ranges in sorted(changes.items()):
+        if path not in files:
+            continue
+        for start, end, kind in ranges:
+            choice = copy.deepcopy(template)
+            props = choice["properties"]
+            props["triggerPath"] = {"type": "string", "enum": [path]}
+            props["triggerLine"] = {"type": "integer", "minimum": start, "maximum": end}
+            props["triggerKind"] = {"type": "string", "enum": [kind]}
+            choices.append(choice)
+    if choices:
+        findings["items"] = {"anyOf": choices}
+    else:
+        findings["maxItems"] = 0
+    require(len(json.dumps(result)) <= 262144, "structured_finding_diff_invalid")
+    return result
+
+
 def check_findings(findings, count, changes, observed, files, report=None):
     require(isinstance(findings, list) and len(findings) == count, "structured_finding_count")
     for finding in findings:
@@ -658,7 +682,7 @@ with # PR Validation Report. Do not repeat a verdict outside that field.
 Put Status and Critical Issues only in ## Validation Outcome, using exactly one
 hyphen-bulleted bold field for each. Do not add separate Verdict/Outcome fields
 or a Grounding Status section; the action supplies grounding status."""
-        body = {"model": {"providerID": provider, "modelID": model}, "format": FORMAT,
+        body = {"model": {"providerID": provider, "modelID": model}, "format": finding_format(changes, files),
                 "parts": [{"type": "text", "text": prompt}]}
         if catalog_only:
             diagnostic["phase"] = "catalog"
