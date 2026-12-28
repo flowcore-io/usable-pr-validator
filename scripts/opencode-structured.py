@@ -147,12 +147,13 @@ PROTOCOL_STAGES = {"user_header", "message_ids", "assistant_header", "part_heade
 def changed_ranges(diff):
     """Parse zero-context new-side hunk ranges; deleted lines are never triggers."""
     require(isinstance(diff, str) and len(diff) <= 8 * 1024 * 1024, "structured_finding_diff_invalid")
-    result, path = {}, None
+    result, path, header = {}, None, False
     for line in diff.splitlines():
         if line.startswith("diff --git "):
-            path = None
-        elif line.startswith("+++ "):
+            path, header = None, True
+        elif header and line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else None
+            header = False
         elif line.startswith("@@ "):
             match = re.match(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", line)
             require(match is not None, "structured_finding_diff_invalid")

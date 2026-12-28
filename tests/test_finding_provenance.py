@@ -59,6 +59,10 @@ diff --git a/new.ts b/new.ts
 '''
         self.assertEqual(DRIVER['changed_ranges'](diff),{'new.ts':[(1,1)]})
 
+    def test_added_header_lookalike_cannot_reassign_later_hunks(self):
+        diff = "diff --git a/real.ts b/real.ts\n--- a/real.ts\n+++ b/real.ts\n@@ -0,0 +1 @@\n+++ b/forged.ts\n@@ -9,0 +11 @@\n+new\n"
+        self.assertEqual(DRIVER['changed_ranges'](diff), {'real.ts':[(1,1),(11,11)]})
+
     def test_native_invoice_addition_does_not_change_legacy_scope(self):
         changes=DRIVER['changed_ranges']('''diff --git a/legacy.ts b/legacy.ts
 --- a/legacy.ts
