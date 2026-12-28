@@ -1451,3 +1451,19 @@ inspection/provenance/count/verdict checks still reject forged or mixed findings
 The generated schema is bounded to 256 KiB and fails closed above that budget.
 The pinned-client loopback verifies that the exact generated schema reaches the
 native StructuredOutput tool; hosted proof is required before consumer adoption.
+
+
+### Published infrastructure-error eligibility
+
+`published-error-advisory-eligible` is an opt-in caller-policy signal, not a
+passing verdict. It is true only when Run Validation produced explicit `error`,
+`complete` grounding and a ready report, its normal/encrypted (if requested)
+artifacts uploaded, the configured `update`/`new` PR comment succeeded, and cleanup
+succeeded. Missing/unknown/skipped signals deny eligibility; comment-mode `none`
+does not qualify. Setup failures skip normal validation and cannot qualify.
+The signal is emitted after cleanup and before the unchanged fail-on-critical
+step. Default action failure behavior is unchanged, including completed FAIL/0.
+Callers must separately enforce security FAIL verdicts, missing/unknown outputs,
+incomplete grounding, setup and publication failures. Any ERROR treated advisory
+must be displayed as **INCOMPLETE REVIEW**, never PASS. No parser, provider,
+inspection, read, finding, grounding or retry behavior changes with this output.

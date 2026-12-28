@@ -132,6 +132,9 @@ inputs:
     default: ''
 
 outputs:
+  published-error-advisory-eligible:
+    description: 'True only for a complete-grounding infrastructure ERROR whose required reports were published and cleanup succeeded; never a passing review or default fail-policy override.'
+    value: ${{ steps.published-error-advisory.outputs.eligible }}
   validation-status:
     description: 'Validation result: passed or failed'
     value: ${{ steps.validate.outputs.validation_status }}
@@ -529,6 +532,7 @@ runs:
         ${{ github.action_path }}/scripts/validate.sh
     
     - name: Upload Encrypted Final Report
+      id: encrypted-report-artifact
       if: always() && steps.validate.outputs.encrypted_report_ready == 'true' && steps.publication.outputs.report_path != ''
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
@@ -548,6 +552,7 @@ runs:
         if-no-files-found: error
 
     - name: Post PR Comment
+      id: report-comment
       if: always() && inputs.comment-mode != 'none' && steps.validate.outputs.report_ready == 'true' && steps.publication.outputs.report_path != ''
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:
@@ -606,6 +611,7 @@ runs:
           }
     
     - name: Cleanup Secrets
+      id: cleanup
       if: always()
       shell: bash
       env:
@@ -633,6 +639,35 @@ runs:
         fi
         echo "✅ Temporary files cleaned up"
     
+    - name: Qualify published infrastructure error for optional caller policy
+      id: published-error-advisory
+      if: always()
+      shell: bash
+      env:
+        VALIDATION_STATUS: ${{ steps.validate.outputs.validation_status }}
+        VALIDATION_OUTCOME: ${{ steps.validate.outcome }}
+        GROUNDING_STATUS: ${{ steps.validate.outputs.grounding_status }}
+        REPORT_READY: ${{ steps.validate.outputs.report_ready }}
+        ARTIFACT_OUTCOME: ${{ steps.report-artifact.outcome }}
+        ARTIFACT_URL: ${{ steps.report-artifact.outputs.artifact-url }}
+        COMMENT_MODE: ${{ inputs.comment-mode }}
+        COMMENT_OUTCOME: ${{ steps.report-comment.outcome }}
+        CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
+        ENCRYPTED_RECIPIENT: ${{ inputs.encrypted-report-recipient }}
+        ENCRYPTED_OUTCOME: ${{ steps.encrypted-report-artifact.outcome }}
+      run: |
+        set -euo pipefail
+        eligible=false
+        if [[ "$VALIDATION_STATUS" == error && "$GROUNDING_STATUS" == complete && "$REPORT_READY" == true &&
+              ( "$VALIDATION_OUTCOME" == success || "$VALIDATION_OUTCOME" == failure ) &&
+              "$ARTIFACT_OUTCOME" == success && -n "$ARTIFACT_URL" &&
+              ( "$COMMENT_MODE" == update || "$COMMENT_MODE" == new ) && "$COMMENT_OUTCOME" == success &&
+              "$CLEANUP_OUTCOME" == success &&
+              ( -z "$ENCRYPTED_RECIPIENT" || "$ENCRYPTED_OUTCOME" == success ) ]]; then
+          eligible=true
+        fi
+        echo "eligible=$eligible" >> "$GITHUB_OUTPUT"
+
     - name: Fail on Critical Violations
       if: inputs.fail-on-critical == 'true' && steps.validate.outputs.validation_passed == 'false'
       shell: bash
