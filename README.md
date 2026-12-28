@@ -1364,3 +1364,29 @@ types. No report, path, tool arguments or identifier is published. These facts
 locate a rejected acceptance condition; they do not infer a historical cause or
 make an unread/forged report valid. Successful read, identity, tool status,
 completion, final-object equality and grounding requirements are unchanged.
+
+### Critical finding change attribution
+
+Structured reviews require `criticalFindings` alongside the report and completion
+fields. Its entry count must equal the declared critical count; zero (including
+complete FAIL/0) uses an empty array. Each entry contains `path`, `line`,
+`triggerPath`, `triggerLine` and a nonempty `causalPath` explanation. Both locations
+must be approved snapshot lines actually returned by successful reads and cited
+in the report. The trigger must fall in an added/modified new-side hunk of the
+verified base...head diff, not merely in a touched file. The action supplies those
+ranges as bounded data. Deleted lines are not new-side triggers; `--no-renames`
+represents renames as deletion/addition with the new path eligible for inspection.
+
+This checks attribution evidence, not the truth of an attack or causal narrative.
+The reviewer must still demonstrate how a changed caller/configuration/dependency
+exposes an unchanged flaw. An unchanged legacy database envelope alone cannot be
+reported as introduced by native invoice registration. A changed caller exposing
+that envelope remains a valid blocking finding. Unsupported provenance rejects
+with fixed `structured_finding_*` codes; it never drops entries, rewrites FAIL,
+automatically retries a positive finding or accepts incomplete grounding. Existing
+completion recovery applies only to its original zero-finding incomplete state.
+
+The synthetic real-client probe exercises the new nested schema with a valid
+critical finding and rejects an uninspected trigger, in addition to preserving
+complete FAIL/0, explicit incomplete recovery and exhaustion. These are offline
+synthetic-provider sessions, not successful live provider reviews.

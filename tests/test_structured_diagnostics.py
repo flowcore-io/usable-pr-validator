@@ -57,6 +57,15 @@ class DiagnosticsTests(unittest.TestCase):
                 "code": "structured_read_or_final_missing", "isRetryable": False, "finalEvidence": bad}}})
             self.assertNotIn("verification_diagnostics", self.cli(wire))
 
+    def test_finding_failure_is_nonretryable_and_never_publishes_manifest(self):
+        messages = fixture(REPORT[:-1] + "1")
+        messages[-1]["info"]["structured"]["criticalFindings"][0]["causalPath"] = PRIVATE
+        messages[-1]["info"]["structured"]["criticalFindings"][0]["triggerLine"] = 2
+        value = self.publication(messages)
+        self.assertEqual(value["error_codes"], ["structured_finding_uninspected"])
+        self.assertIs(value["retryable"], False)
+        self.assertNotIn("verification_diagnostics", value)
+
     def publication(self, messages):
         main = DRIVER["main"]
         def run(*_): return evaluate(messages)
@@ -202,7 +211,7 @@ class DiagnosticsTests(unittest.TestCase):
 
         for key in (PRIVATE, {PRIVATE: PRIVATE}):
             def unexpected(*args):
-                args[-1]["stage"] = PRIVATE
+                args[-2]["stage"] = PRIVATE
                 raise KeyError(key)
             with patch.dict(DRIVER["checked"].__globals__, checked_fields=unexpected):
                 value = self.publication(fixture())

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,13 @@ def fixture(report=REPORT):
         return {"info": info, "parts": [part]}
 
     final = assistant("last", "StructuredOutput", {"report": report})
-    final["info"]["structured"] = {"report": report, "completion": "complete", "incompleteReason": "none"}
+    final["info"]["structured"] = {"report": report, "completion": "complete", "incompleteReason": "none", "criticalFindings": []}
+    match = re.search(r"Critical Issues\*\*: ([0-9]+)", report)
+    if match and int(match[1]):
+        final["info"]["structured"]["report"] += "\nsample.txt:1\n"
+        final["info"]["structured"]["criticalFindings"] = [
+            {"path": "sample.txt", "line": 1, "triggerPath": "sample.txt", "triggerLine": 1,
+             "causalPath": "Changed caller exposes the inspected unsafe operation"} for _ in range(int(match[1]))]
     final["parts"][0]["state"]["input"] = final["info"]["structured"]
     final["parts"].append({"id": "narration", "messageID": "last", "sessionID": "s",
                            "type": "text", "text": "I finished inspecting the fixture."})
@@ -38,7 +45,7 @@ def fixture(report=REPORT):
 
 
 def evaluate(messages):
-    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"})
+    report = DRIVER["checked"](messages, "s", "p", "m", {"sample.txt"}, {"sample.txt"}, changes={"sample.txt": [(1, 1)]})
     return PARSE(report)
 
 

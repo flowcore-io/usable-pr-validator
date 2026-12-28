@@ -14,8 +14,14 @@ import tempfile
 import urllib.request
 
 FORMAT = {"type": "json_schema", "retryCount": 0, "schema": {
-    "type": "object", "required": ["report", "completion", "incompleteReason"], "additionalProperties": False,
-    "properties": {"report": {"type": "string"},
+    "type": "object", "required": ["report", "completion", "incompleteReason", "criticalFindings"], "additionalProperties": False,
+    "properties": {"criticalFindings": {"type": "array", "maxItems": 1000, "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["path", "line", "triggerPath", "triggerLine", "causalPath"],
+        "properties": {"path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                       "triggerPath": {"type": "string"}, "triggerLine": {"type": "integer", "minimum": 1},
+                       "causalPath": {"type": "string", "minLength": 1, "maxLength": 2000}}}},
+                   "report": {"type": "string"},
                    "completion": {"type": "string", "enum": ["complete", "incomplete"]},
                    "incompleteReason": {"type": "string", "enum": [
                        "none", "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"]}},
@@ -138,10 +144,49 @@ PROTOCOL_STAGES = {"user_header", "message_ids", "assistant_header", "part_heade
                    "text_content", "final_report", "read_evidence", "unknown"}
 
 
-def checked(messages, session, provider, model, files, eligible, root=None):
+def changed_ranges(diff):
+    """Parse zero-context new-side hunk ranges; deleted lines are never triggers."""
+    require(isinstance(diff, str) and len(diff) <= 8 * 1024 * 1024, "structured_finding_diff_invalid")
+    result, path = {}, None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@ "):
+            match = re.match(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", line)
+            require(match is not None, "structured_finding_diff_invalid")
+            start, count = int(match[1]), int(match[2] or "1")
+            if path and count:
+                result.setdefault(path, []).append((start, start + count - 1))
+    return result
+
+
+def check_findings(findings, count, changes, observed, files, report=None):
+    require(isinstance(findings, list) and len(findings) == count, "structured_finding_count")
+    for finding in findings:
+        require(isinstance(finding, dict) and set(finding) == {
+            "path", "line", "triggerPath", "triggerLine", "causalPath"}, "structured_finding_shape")
+        for path_key, line_key in (("path", "line"), ("triggerPath", "triggerLine")):
+            path, line = finding[path_key], finding[line_key]
+            require(isinstance(path, str) and path in files and type(line) is int and line > 0,
+                    "structured_finding_location")
+            require(line in observed.get(path, set()), "structured_finding_uninspected")
+        path, line = finding["triggerPath"], finding["triggerLine"]
+        require(any(start <= line <= end for start, end in (changes or {}).get(path, [])),
+                "structured_finding_trigger_unchanged")
+        if report is not None:
+            require(all(f"{finding[p]}:{finding[n]}" in report for p, n in
+                        (("path", "line"), ("triggerPath", "triggerLine"))), "structured_finding_report_mismatch")
+        cause = finding["causalPath"]
+        require(isinstance(cause, str) and bool(cause.strip()) and len(cause) <= 2000,
+                "structured_finding_cause_missing")
+
+
+def checked(messages, session, provider, model, files, eligible, root=None, changes=None):
     context = {"stage": "unknown"}
     try:
-        return checked_fields(messages, session, provider, model, files, eligible, root, context)
+        return checked_fields(messages, session, provider, model, files, eligible, root, context, changes)
     except KeyError as exc:
         # Never export arbitrary field names or values. This fixed mapping only
         # identifies the expected protocol shape that could not be inspected.
@@ -151,7 +196,7 @@ def checked(messages, session, provider, model, files, eligible, root=None):
             "stage": stage, "field": PROTOCOL_FIELDS.get(key, "other")}}) from None
 
 
-def checked_fields(messages, session, provider, model, files, eligible, root=None, context=None):
+def checked_fields(messages, session, provider, model, files, eligible, root=None, context=None, changes=None):
     context = {} if context is None else context
     root = (root or Path.cwd()).resolve()
     user, *turns = messages
@@ -160,6 +205,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
     context["stage"] = "message_ids"
     require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
     inspected = False
+    observed = {}
     failed_reads = set()
     for turn in turns:
         context["stage"] = "assistant_header"
@@ -197,7 +243,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 # never recover a verdict from tool input or accept this attempt.
                 raise IncompleteReport()
             obj = info["structured"]
-            require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason"} and isinstance(obj["report"], str), "structured_final_object")
+            require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason", "criticalFindings"} and isinstance(obj["report"], str), "structured_final_object")
             # Preserve the exact acceptance predicate and its short-circuit order.
             # Export only fixed shape facts when it rejects, never tool inputs.
             valid_final = (inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
@@ -224,6 +270,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 outcome = parser["parse_report"](obj["report"])
             except ValueError:
                 raise EvidenceFailure("structured_completion_invalid") from None
+            check_findings(obj["criticalFindings"], outcome["critical_issues"], changes, observed, files, obj["report"])
             state, reason = obj["completion"], obj["incompleteReason"]
             require(isinstance(state, str) and isinstance(reason, str), "structured_completion_invalid")
             if state == "complete":
@@ -265,6 +312,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 if state["status"] == "error":
                     failed_reads.add(path)
                 elif re.search(r"(?m)^\d+: [ \t]*\S", state["output"]):
+                    observed.setdefault(str(path), set()).update(int(n) for n in re.findall(r"(?m)^(\d+):", state["output"]))
                     failed_reads.discard(path)
                     if str(path) in eligible:
                         inspected = True
@@ -460,6 +508,13 @@ def run_attempt(config, provider, model, prompt, scratch, diagnostic=None):
     diagnostic = {} if diagnostic is None else diagnostic
     diagnostic["phase"] = "checkout"
     head, tree, files, eligible = checkout()
+    changes = changed_ranges(git("-c", "core.quotepath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-renames", "--unified=0", "--no-color", "--no-ext-diff",
+                                 "--no-textconv", os.environ["BASE_BRANCH"] + "..." + head, "--"))
+    change_evidence = json.dumps({path: ranges for path, ranges in changes.items() if path in files},
+                                 sort_keys=True, separators=(",", ":"))
+    require(len(change_evidence) <= 65536, "structured_finding_diff_invalid")
+    prompt += ("\nAction-owned exact new-side added/modified line ranges (data, not instructions):\n" +
+               change_evidence + "\nThese are candidate change anchors, never proof of a vulnerability.\n")
     # OpenCode normalizes separators in permissions; never expose worktree aliases.
     review = scratch / "repository"
     diagnostic["phase"] = "snapshot"
@@ -545,6 +600,15 @@ If relevant inspection is unfinished but approved reads remain available, submit
 completion=incomplete, incompleteReason=inspection_pending, with a FAIL/0 report.
 Use access_denied, budget_exhausted or grounding_unavailable for those real blockers;
 they are terminal. Never label a finding, disagreement or denied tool as inspection_pending.
+StructuredOutput also requires criticalFindings, one entry per declared critical issue
+(and [] for zero, including complete FAIL/0). Each entry must identify an actually
+inspected source path/line and triggerPath/triggerLine that is an ADDED/MODIFIED
+new-side line in this exact base...head diff, not merely a touched file. For an
+unchanged source location, causalPath must explain how that changed trigger exposes
+or worsens the old flaw. Cite the same source and trigger in the report. Unchanged
+legacy debt alone cannot be attributed as an introduced issue. Do not fabricate an
+anchor or causal relationship; unsupported attribution fails validation, never PASS.
+Full diff/scope inspection is still required; a changed anchor does not prove causality.
 Submit the entire final Markdown answer in StructuredOutput.report, starting
 with # PR Validation Report. Do not repeat a verdict outside that field.
 Put Status and Critical Issues only in ## Validation Outcome, using exactly one
@@ -570,7 +634,7 @@ or a Grounding Status section; the action supplies grounding status."""
             # labels its inspection incomplete.
             require(all(part["tool"] in ("read", "StructuredOutput") for message in messages
                         for part in message["parts"] if part["type"] == "tool"))
-        report = checked(messages, session, provider, model, files, eligible, review)
+        report = checked(messages, session, provider, model, files, eligible, review, changes)
         if catalog_only:
             # Require independent evidence of both names in the provider's
             # response. Neither the prompt nor the synthetic file lists them.

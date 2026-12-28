@@ -23,6 +23,10 @@ ALLOWED_ERROR_NAMES = {
 }
 
 ALLOWED_ERROR_CODES = {
+    "structured_finding_report_mismatch",
+    "structured_finding_diff_invalid", "structured_finding_count", "structured_finding_shape",
+    "structured_finding_location", "structured_finding_uninspected", "structured_finding_trigger_unchanged",
+    "structured_finding_cause_missing",
     "structured_message_field_missing",
     "structured_completion_invalid",
     "structured_review_incomplete",

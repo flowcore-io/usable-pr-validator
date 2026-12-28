@@ -40,7 +40,7 @@ class Fixture(BaseHTTPRequestHandler):
             recover = getattr(self.server, "recover_read", False)
             read = tool_replies < (2 if recover else 1)
             name = "read" if read else "StructuredOutput"
-            args = {"filePath": self.server.target} if read else {"report": self.server.report, "completion": "complete", "incompleteReason": "none"}
+            args = {"filePath": self.server.target} if read else {"report": self.server.report, "completion": "complete", "incompleteReason": "none", "criticalFindings": getattr(self.server, "findings", [])}
             if not read and getattr(self.server, "incomplete_reports", 0):
                 self.server.incomplete_reports -= 1
                 args.update(completion="incomplete", incompleteReason="inspection_pending")
@@ -168,6 +168,25 @@ def probe(server):
             assert advertised["properties"]["uuid"] == expected["properties"]["uuid"]
 
         print(model, "verified read, schema and FAIL/0")
+        # Real client must carry a valid critical manifest through StructuredOutput.
+        server.report = REPORT[:-1] + "1\n" + target + ":1\n"
+        server.findings = [{"path": target, "line": 1, "triggerPath": target, "triggerLine": 1,
+                            "causalPath": "The added synthetic caller exposes an unsafe operation"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = driver["run"](config, "openrouter", model, "Inspect the changed fixture and report.", Path(tmp))
+        assert parse(result)["critical_issues"] == 1
+        # A touched file is insufficient: an uninspected/nonchanged line remains terminal.
+        server.findings[0]["triggerLine"] = 2
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config, "openrouter", model, "Inspect the changed fixture and report.", Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_finding_uninspected",), exc.args
+        else:
+            raise AssertionError("Uninspected finding trigger accepted")
+        server.report, server.findings = REPORT, []
+        print(model, "verified critical provenance and rejected uninspected trigger")
+
         for recovery in ("offset", "missing", "directory"):
             replies.clear()
             server.recover_read = recovery
