@@ -18,6 +18,45 @@ WORKSPACE = "11111111-1111-4111-8111-111111111111"
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_final_compound_rejection_publishes_only_fixed_shape(self):
+        import copy
+        cases = []
+        missing_read = fixture()
+        del missing_read[1]
+        cases.append((missing_read, False, "one", True, True))
+        no_call = fixture()
+        no_call[-1]["parts"] = []
+        cases.append((no_call, True, "zero", False, False))
+        additional = fixture()
+        extra = copy.deepcopy(additional[-1]["parts"][0])
+        extra["id"] = "extra"
+        additional[-1]["parts"].append(extra)
+        cases.append((additional, True, "multiple", False, False))
+        wrong_tool = fixture()
+        wrong_tool[-1]["parts"][0]["tool"] = "read"
+        cases.append((wrong_tool, True, "one", False, False))
+        mismatch = fixture()
+        mismatch[-1]["parts"][0]["state"]["input"] = {"report": PRIVATE}
+        cases.append((mismatch, True, "one", True, False))
+        for messages, read, count, tool, match in cases:
+            value = self.publication(messages)
+            self.assertEqual(value["error_codes"], ["structured_read_or_final_missing"])
+            self.assertIs(value["retryable"], False)
+            self.assertEqual(value["verification_diagnostics"], [{"final_evidence": {
+                "approved_changed_read": read, "tool_count": count,
+                "structured_output_only": tool, "exact_input_match": match}}])
+        # Delayed final submission in a separate terminal assistant turn remains valid.
+        self.assertEqual(evaluate(fixture())["status"], "failed")
+
+    def test_final_evidence_publication_rejects_arbitrary_fields_and_types(self):
+        valid = {"approved_changed_read": True, "tool_count": "one",
+                 "structured_output_only": True, "exact_input_match": False}
+        for key in [*valid, PRIVATE]:
+            bad = dict(valid, **{key: PRIVATE})
+            wire = json.dumps({"type": "error", "error": {"name": "StructuredOutputError", "data": {
+                "code": "structured_read_or_final_missing", "isRetryable": False, "finalEvidence": bad}}})
+            self.assertNotIn("verification_diagnostics", self.cli(wire))
+
     def publication(self, messages):
         main = DRIVER["main"]
         def run(*_): return evaluate(messages)

@@ -1352,3 +1352,15 @@ both synthetic routes. Its test-program alarm is120seconds for the expanded matr
 production review deadlines and model choices are unchanged. This protocol does
 not certify model assertions or prove that a historical premature stop is fixed;
 consumer hosted verification remains necessary after independent immutable review.
+
+### Final read/output evidence diagnostics
+
+`structured_read_or_final_missing` remains a terminal, nonretryable rejection.
+Its optional `verification_diagnostics.final_evidence` contains only four fixed
+shape facts: `approved_changed_read` (boolean), `tool_count` (`zero`, `one`, or
+`multiple`), `structured_output_only` (boolean), and `exact_input_match` (boolean).
+The summarizer independently rejects extra fields, arbitrary strings and wrong
+types. No report, path, tool arguments or identifier is published. These facts
+locate a rejected acceptance condition; they do not infer a historical cause or
+make an unread/forged report valid. Successful read, identity, tool status,
+completion, final-object equality and grounding requirements are unchanged.

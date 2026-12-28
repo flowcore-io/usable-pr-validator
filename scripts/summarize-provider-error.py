@@ -165,6 +165,12 @@ def _verification_diagnostics(data: dict[str, Any], code: str | None) -> dict[st
             and failure["argument_shape"] in {"not_applicable", "invalid", "workspace_id", "uuid"}
             and type(failure["error_truncated"]) is bool):
         safe["tool_failure"] = failure
+    final = data.get("finalEvidence")
+    if (code == "structured_read_or_final_missing" and isinstance(final, dict)
+            and set(final) == {"approved_changed_read", "tool_count", "structured_output_only", "exact_input_match"}
+            and all(type(final[key]) is bool for key in ("approved_changed_read", "structured_output_only", "exact_input_match"))
+            and isinstance(final["tool_count"], str) and final["tool_count"] in {"zero", "one", "multiple"}):
+        safe["final_evidence"] = final
     failure = data.get("protocolFailure")
     if (code == "structured_message_field_missing" and isinstance(failure, dict)
             and (set(failure) == {"stage", "field"} or (

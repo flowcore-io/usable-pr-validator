@@ -198,8 +198,17 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 raise IncompleteReport()
             obj = info["structured"]
             require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason"} and isinstance(obj["report"], str), "structured_final_object")
-            require(inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
-                    and calls[0]["state"]["input"] == obj, "structured_read_or_final_missing")
+            # Preserve the exact acceptance predicate and its short-circuit order.
+            # Export only fixed shape facts when it rejects, never tool inputs.
+            valid_final = (inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
+                           and calls[0]["state"]["input"] == obj)
+            if not valid_final:
+                final_tool = len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
+                exact_input = final_tool and calls[0]["state"].get("input") == obj
+                raise EvidenceFailure("structured_read_or_final_missing", {"finalEvidence": {
+                    "approved_changed_read": inspected,
+                    "tool_count": "zero" if not calls else "one" if len(calls) == 1 else "multiple",
+                    "structured_output_only": final_tool, "exact_input_match": exact_input}})
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
             for field, label in (("status", "status"), ("critical issues", "critical")):
                 count = fields.count(field)
