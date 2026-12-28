@@ -169,6 +169,15 @@ def _verification_diagnostics(data: dict[str, Any], code: str | None) -> dict[st
             and failure["argument_shape"] in {"not_applicable", "invalid", "workspace_id", "uuid"}
             and type(failure["error_truncated"]) is bool):
         safe["tool_failure"] = failure
+    completion = data.get("completionFailure")
+    if (code == "structured_review_incomplete" and isinstance(completion, dict)
+            and set(completion) == {"reason", "attempts_used", "recovery_used"}
+            and isinstance(completion["reason"], str) and completion["reason"] in {
+                "inspection_pending", "missing_changed_inspection", "access_denied", "budget_exhausted", "grounding_unavailable"}
+            and type(completion["attempts_used"]) is int and completion["attempts_used"] in {1, 2}
+            and type(completion["recovery_used"]) is bool
+            and completion["recovery_used"] == (completion["attempts_used"] == 2)):
+        safe["completion_failure"] = completion
     final = data.get("finalEvidence")
     if (code == "structured_read_or_final_missing" and isinstance(final, dict)
             and set(final) == {"approved_changed_read", "tool_count", "structured_output_only", "exact_input_match"}

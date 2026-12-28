@@ -1330,13 +1330,14 @@ credential-free probe, not production action client installation or review gates
 
 ### Explicit structured completion
 
-The action-owned structured object requires `report`, `completion` and
-`incompleteReason`. Completed reviews use `complete`/`none`; their exact report
+The action-owned structured object requires `report`, `completion`,
+`incompleteReason` and `criticalFindings`. Completed reviews use `complete`/`none`; their exact report
 verdict is final, including FAIL with zero critical issues. Words in report prose
 never choose recovery. Missing or contradictory fields fail closed.
 
-Only `incomplete`/`inspection_pending` with a parsed FAIL/0 report can request one
+`incomplete`/`inspection_pending` with a parsed FAIL/0 report can request one
 fresh, isolated review of the entire assigned stage on the same configured model.
+The separately verified missing-changed-inspection case below shares this budget.
 This is capped at two total sessions and respects `max-retries: 0` (one session).
 The original caller hard timeout covers both; no completion-specific fallback or
 outer retry is requested on exhaustion. No partial report/evidence is carried into
@@ -1355,7 +1356,10 @@ consumer hosted verification remains necessary after independent immutable revie
 
 ### Final read/output evidence diagnostics
 
-`structured_read_or_final_missing` remains a terminal, nonretryable rejection.
+`structured_read_or_final_missing` remains terminal and nonretryable for final
+shape/input mismatches, complete FAIL/0 or positive findings without inspection.
+Only the measured zero-finding missing-inspection case described below is routed
+to the existing shared fresh-review budget before acceptance.
 Its optional `verification_diagnostics.final_evidence` contains only four fixed
 shape facts: `approved_changed_read` (boolean), `tool_count` (`zero`, `one`, or
 `multiple`), `structured_output_only` (boolean), and `exact_input_match` (boolean).
@@ -1398,3 +1402,42 @@ critical finding, preserves a deletion-only removed-authorization finding, and
 rejects an uninspected trigger, in addition to preserving
 complete FAIL/0, explicit incomplete recovery and exhaustion. These are offline
 synthetic-provider sessions, not successful live provider reviews.
+
+### Incomplete review failure classification
+
+`structured_review_incomplete` now supplies fixed
+`verification_diagnostics.completion_failure`: `reason` is one of the existing
+structured reasons (`inspection_pending`, `access_denied`, `budget_exhausted`,
+`grounding_unavailable`, or the action-measured `missing_changed_inspection`); `attempts_used` is 1 or 2; and `recovery_used` is a
+consistent boolean. The reason is the reviewer's declared completion state, not
+proof of an actual permission denial, elapsed deadline or ledger failure. In
+particular, declared `budget_exhausted` is distinct from the shell deadline.
+
+This distinguishes designated unfinished-inspection exhaustion from declared hard
+blockers without exporting private reports, paths, arguments or arbitrary reason
+text. The second publication allowlist rejects unknown fields, wrong types and
+inconsistent counts. MAX_RETRIES=0 still permits one attempt; otherwise completion
+recovery remains capped at two total attempts within the existing shared shell
+deadline. All actual identity/read/final/grounding failures and genuine complete
+FAIL/0 or positive findings retain their existing behavior. No retry, timeout,
+model or source scope changes are made by these diagnostics; the separate measured-inspection recovery is described below.
+
+### Authoritative missing changed-file inspection
+
+The action supplies a bounded list of approved changed-file candidates for the
+assigned-stage inspection. A final object with valid identity, tool shape, exact
+input parity and valid report but **no successful changed-file read** cannot be
+accepted. Only complete PASS/0 or explicitly unfinished inspection FAIL/0 with
+an empty critical manifest and no read-error history can use one fresh same-model
+whole review under the existing shared two-attempt cap/deadline. Its prior attempt
+contributes no inspection evidence. Complete FAIL/0, positive critical findings,
+malformed completion/manifest and actual read/discovery/identity/grounding errors
+remain terminal. Exhaustion is nonretryable with measured reason
+`missing_changed_inspection`, distinct from model-declared completion reasons.
+
+This recovery shares the original budget with explicit unfinished inspection;
+it is not an additional retry allowance. A fresh accepted attempt must independently
+read approved changed source, satisfy all provenance/final checks and pass grounding
+again. MAX_RETRIES=0 disables this fresh attempt. The pinned-client probe exercises
+no-read PASS rejection/recovery/exhaustion and verifies that complete FAIL/0 and
+positive findings are never discarded to obtain PASS.

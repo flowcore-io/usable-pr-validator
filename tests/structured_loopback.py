@@ -39,11 +39,14 @@ class Fixture(BaseHTTPRequestHandler):
             tool_replies = sum(m["role"] == "tool" for m in body["messages"])
             recover = getattr(self.server, "recover_read", False)
             read = tool_replies < (2 if recover else 1)
+            if read and getattr(self.server,"skip_reads",0):
+                self.server.skip_reads -= 1
+                read = False
             name = "read" if read else "StructuredOutput"
             args = {"filePath": self.server.target} if read else {"report": self.server.report, "completion": "complete", "incompleteReason": "none", "criticalFindings": getattr(self.server, "findings", [])}
             if not read and getattr(self.server, "incomplete_reports", 0):
                 self.server.incomplete_reports -= 1
-                args.update(completion="incomplete", incompleteReason="inspection_pending")
+                args.update(completion="incomplete", incompleteReason=getattr(self.server,"incomplete_reason","inspection_pending"))
             if recover and read and tool_replies == 0:
                 if recover == "missing":
                     args["filePath"] = "does-not-exist.txt"
@@ -235,10 +238,61 @@ def probe(server):
         except driver["EvidenceFailure"] as exc:
             assert exc.args == ("structured_review_incomplete",)
             assert len(seen) == 4 and len(replies) == 2
+            assert exc.diagnostics == {"completionFailure": {
+                "reason":"inspection_pending","attempts_used":2,"recovery_used":True}}
         else:
             raise AssertionError("Incomplete review accepted after exhaustion")
         print(model, "verified completion exhaustion remains terminal")
+        server.incomplete_reports, server.incomplete_reason = 1, "budget_exhausted"
+        seen.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert exc.diagnostics == {"completionFailure": {
+                "reason":"budget_exhausted","attempts_used":1,"recovery_used":False}}
+            assert len(seen) == 2
+        else:
+            raise AssertionError("Declared hard blocker accepted or retried")
+        finally:
+            server.incomplete_reason = "inspection_pending"
+        print(model,"verified declared completion blocker differs from recovery exhaustion")
+
     server.incomplete_reports = 0
+    for model in MODELS:
+        server.target, server.report, server.findings = target, REPORT.replace("FAIL","PASS"), []
+        server.skip_reads = 1
+        seen.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            result=driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+        assert parse(result)["passed"] and len(seen)==3
+        server.skip_reads = 2
+        seen.clear()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+        except driver["EvidenceFailure"] as exc:
+            assert exc.args == ("structured_review_incomplete",)
+            assert exc.diagnostics == {"completionFailure":{
+                "reason":"missing_changed_inspection","attempts_used":2,"recovery_used":True}}
+            assert len(seen)==2
+        else: raise AssertionError("No-read output accepted at exhaustion")
+        for count in (0,1):
+            server.report = REPORT[:-1]+str(count)+"\n"+target+":1\n"
+            server.findings = ([{"path":target,"line":1,"triggerPath":target,"triggerLine":1,
+                "triggerKind":"added_modified","causalPath":"Changed unsafe fixture"}] if count else [])
+            server.skip_reads=1
+            seen.clear()
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    driver["run"](config,"openrouter",model,"Inspect " + target,Path(tmp))
+            except driver["EvidenceFailure"] as exc:
+                assert exc.args == ("structured_read_or_final_missing",)
+                assert len(seen)==1
+            else: raise AssertionError("A complete FAIL finding was discarded")
+        server.report,server.findings,server.skip_reads=REPORT,[],0
+        print(model,"verified missing-inspection fresh read, shared exhaustion and terminal findings")
     for server.target in ("untracked.txt", lookalike, separator_lookalike,
                           str(Path.cwd() / separator_lookalike), "fragment"):
         replies.clear()

@@ -66,6 +66,20 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIs(value["retryable"], False)
         self.assertNotIn("verification_diagnostics", value)
 
+    def test_completion_publication_is_fixed_bounded_and_consistent(self):
+        valid={'reason':'inspection_pending','attempts_used':2,'recovery_used':True}
+        def wire(value, code='structured_review_incomplete'):
+            return json.dumps({'type':'error','error':{'name':'StructuredOutputError','data':{
+                'code':code,'isRetryable':False,'completionFailure':value}}})
+        result=self.cli(wire(valid))
+        self.assertIs(result['retryable'],False)
+        self.assertEqual(result['verification_diagnostics'],[{'completion_failure':valid}])
+        for key,value in [('reason',PRIVATE),('reason',[PRIVATE]),('attempts_used',True),
+                          ('attempts_used',0),('attempts_used',3),('recovery_used',False),
+                          ('recovery_used',PRIVATE),(PRIVATE,PRIVATE)]:
+            self.assertNotIn('verification_diagnostics',self.cli(wire(dict(valid,**{key:value}))))
+        self.assertNotIn('verification_diagnostics',self.cli(wire(valid,'structured_completion_invalid')))
+
     def publication(self, messages):
         main = DRIVER["main"]
         def run(*_): return evaluate(messages)

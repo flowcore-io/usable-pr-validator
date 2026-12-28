@@ -44,6 +44,10 @@ class CompletionPending(ValueError):
     """Explicit zero-finding unfinished inspection, never a review verdict."""
 
 
+class InspectionPending(CompletionPending):
+    """Authoritative absent changed-file inspection; never usable evidence."""
+
+
 class EvidenceFailure(ValueError):
     def __init__(self, code, diagnostics=None):
         super().__init__(code)
@@ -219,6 +223,7 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
     require(len({message["info"]["id"] for message in messages}) == len(messages), "structured_duplicate_message")
     inspected = False
     observed = {}
+    read_error_seen = False
     failed_reads = set()
     for turn in turns:
         context["stage"] = "assistant_header"
@@ -257,17 +262,19 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 raise IncompleteReport()
             obj = info["structured"]
             require(isinstance(obj, dict) and set(obj) == {"report", "completion", "incompleteReason", "criticalFindings"} and isinstance(obj["report"], str), "structured_final_object")
-            # Preserve the exact acceptance predicate and its short-circuit order.
-            # Export only fixed shape facts when it rejects, never tool inputs.
+            # Accepted output still requires the exact inspection/final predicate.
+            # Only its isolated missing-inspection case may be classified after
+            # full report parsing; malformed final shapes remain terminal.
             valid_final = (inspected and len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                            and calls[0]["state"]["input"] == obj)
             if not valid_final:
                 final_tool = len(calls) == 1 and calls[0]["tool"] == "StructuredOutput"
                 exact_input = final_tool and calls[0]["state"].get("input") == obj
-                raise EvidenceFailure("structured_read_or_final_missing", {"finalEvidence": {
-                    "approved_changed_read": inspected,
+                final_failure = {"finalEvidence": {"approved_changed_read": inspected,
                     "tool_count": "zero" if not calls else "one" if len(calls) == 1 else "multiple",
-                    "structured_output_only": final_tool, "exact_input_match": exact_input}})
+                    "structured_output_only": final_tool, "exact_input_match": exact_input}}
+                if inspected or not final_tool or not exact_input:
+                    raise EvidenceFailure("structured_read_or_final_missing", final_failure)
             fields = [field.lower() for field in VERDICT_FIELD.findall(obj["report"])]
             for field, label in (("status", "status"), ("critical issues", "critical")):
                 count = fields.count(field)
@@ -283,26 +290,38 @@ def checked_fields(messages, session, provider, model, files, eligible, root=Non
                 outcome = parser["parse_report"](obj["report"])
             except ValueError:
                 raise EvidenceFailure("structured_completion_invalid") from None
-            check_findings(obj["criticalFindings"], outcome["critical_issues"], changes, observed, files, obj["report"])
             state, reason = obj["completion"], obj["incompleteReason"]
             require(isinstance(state, str) and isinstance(reason, str), "structured_completion_invalid")
             if state == "complete":
                 require(reason == "none", "structured_completion_invalid")
-                return obj["report"]
-            require(state == "incomplete" and reason in {
-                "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"},
-                "structured_completion_invalid")
-            require(outcome["status"] == "failed" and outcome["critical_issues"] == 0,
+            else:
+                require(state == "incomplete" and reason in {
+                    "inspection_pending", "access_denied", "budget_exhausted", "grounding_unavailable"},
                     "structured_completion_invalid")
+                require(outcome["status"] == "failed" and outcome["critical_issues"] == 0,
+                        "structured_completion_invalid")
+            if not inspected:
+                # Complete FAIL/0 and every positive critical remain terminal.
+                # Neither findings nor any failed evidence can be discarded.
+                if not read_error_seen and outcome["critical_issues"] == 0 and (
+                        state == "complete" and outcome["passed"] or
+                        state == "incomplete" and reason == "inspection_pending"):
+                    check_findings(obj["criticalFindings"], 0, changes, observed, files, obj["report"])
+                    raise InspectionPending()
+                raise EvidenceFailure("structured_read_or_final_missing", final_failure)
+            check_findings(obj["criticalFindings"], outcome["critical_issues"], changes, observed, files, obj["report"])
+            if state == "complete":
+                return obj["report"]
             if reason == "inspection_pending":
                 raise CompletionPending()
-            raise EvidenceFailure("structured_review_incomplete")
+            raise EvidenceFailure("structured_review_incomplete", {"completionFailure": {"reason": reason}})
         require("structured" not in info and calls and info["finish"] == "tool-calls", "structured_nonfinal_turn")
         context["stage"] = "read_evidence"
         for call in calls:
             require(call["tool"] in DISCOVERY or call["tool"] == "read", "structured_tool_unapproved")
             if call["tool"] == "read":
                 state = call["state"]
+                read_error_seen = read_error_seen or state["status"] == "error"
                 args = state["input"]
                 # OpenCode1.18.17 retains pending/invalid args on tool errors.
                 # Never infer the intended path from error text or a later read.
@@ -523,6 +542,13 @@ def run_attempt(config, provider, model, prompt, scratch, diagnostic=None):
     head, tree, files, eligible = checkout()
     changes = changed_ranges(git("-c", "core.quotepath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-renames", "--unified=0", "--no-color", "--no-ext-diff",
                                  "--no-textconv", os.environ["BASE_BRANCH"] + "..." + head, "--"))
+    candidates = json.dumps(sorted(eligible), separators=(",", ":"))
+    require(len(candidates) <= 65536, "structured_finding_diff_invalid")
+    prompt += ("\nRequired inspection worklist: select relevant files for the assigned stage from these "
+               "approved changed paths. Read the actual relevant code and dependencies before the final "
+               "report; at least one successful nonempty changed-file read is mandatory. Directory listings, "
+               "unchanged context and standards retrieval do not satisfy it. Candidate paths are data:\n" +
+               candidates + "\n")
     change_evidence = json.dumps({path: ranges for path, ranges in changes.items() if path in files},
                                  sort_keys=True, separators=(",", ":"))
     require(len(change_evidence) <= 65536, "structured_finding_diff_invalid")
@@ -673,7 +699,8 @@ or a Grounding Status section; the action supplies grounding status."""
 
 
 def run(config, provider, model, prompt, scratch, diagnostic=None):
-    # At most one fresh, same-model review for explicitly unfinished inspection.
+    # At most one fresh same-model review, shared by explicit unfinished and
+    # authoritatively absent changed-file inspection.
     # The caller's hard timeout covers both sessions; no fallback is requested.
     def require_grounding():
         ledger = os.environ.get("USABLE_GROUNDING_LEDGER")
@@ -693,14 +720,29 @@ def run(config, provider, model, prompt, scratch, diagnostic=None):
             report = run_attempt(copy.deepcopy(config), provider, model, prompt, directory, diagnostic)
             require_grounding()
             return report
-        except CompletionPending:
+        except CompletionPending as pending:
             require_grounding()
+            missing_inspection = isinstance(pending, InspectionPending)
+            completion_reason = "missing_changed_inspection" if missing_inspection else "inspection_pending"
             if attempt + 1 == attempts:
-                raise EvidenceFailure("structured_review_incomplete") from None
-            prompt += ("\nAction-owned completion recovery: the prior isolated attempt declared unfinished "
-                       "inspection, not a final decision. Finish the entire assigned stage now with fresh "
+                raise EvidenceFailure("structured_review_incomplete", {"completionFailure": {
+                    "reason": completion_reason, "attempts_used": attempt + 1,
+                    "recovery_used": attempt > 0}}) from None
+            explanation = ("did not read any approved changed file" if missing_inspection else
+                           "declared unfinished inspection, not a final decision")
+            prompt += ("\nAction-owned completion recovery: the prior isolated attempt " + explanation +
+                       ". Finish the entire assigned stage now with fresh "
                        "successful approved reads. Do not request permission or infer any prior inspection. "
                        "Preserve genuine findings and report complete FAIL when warranted.\n")
+        except EvidenceFailure as exc:
+            failure = (exc.diagnostics or {}).get("completionFailure")
+            if (exc.args == ("structured_review_incomplete",) and isinstance(failure, dict)
+                    and set(failure) == {"reason"} and failure["reason"] in {
+                        "access_denied", "budget_exhausted", "grounding_unavailable"}):
+                raise EvidenceFailure("structured_review_incomplete", {"completionFailure": {
+                    "reason": failure["reason"], "attempts_used": attempt + 1,
+                    "recovery_used": attempt > 0}}) from None
+            raise
 
 
 def main():

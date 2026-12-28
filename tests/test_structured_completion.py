@@ -52,6 +52,52 @@ class CompletionTests(unittest.TestCase):
         self.assertIsInstance(error, DRIVER['EvidenceFailure'])
         self.assertEqual(error.args, ('structured_read_or_final_missing',))
 
+    def test_missing_changed_read_can_only_recover_with_independent_new_inspection(self):
+        def unread(report=REPORT.replace('FAIL','PASS')):
+            data=messages(report=report)
+            data.pop(1)
+            return data
+        calls,result=self.run_cases([unread(),messages(report=REPORT.replace('FAIL','PASS'))])
+        self.assertEqual(len(calls),2)
+        self.assertTrue(PARSE(result)['passed'])
+        self.assertIn('did not read any approved changed file',calls[1][2])
+        self.assertNotEqual(calls[0][3],calls[1][3])
+        for terminal in (unread(REPORT), unread(REPORT[:-1]+'1')):
+            calls,error=self.run_cases([terminal,messages(report=REPORT.replace('FAIL','PASS'))])
+            self.assertEqual(len(calls),1)
+            self.assertEqual(error.args,('structured_read_or_final_missing',))
+        for limit,count in [('0',1),('2',2)]:
+            with patch.dict(os.environ,MAX_RETRIES=limit): calls,error=self.run_cases([unread()])
+            self.assertEqual(len(calls),count)
+            self.assertEqual(error.diagnostics,{'completionFailure':{
+                'reason':'missing_changed_inspection','attempts_used':count,'recovery_used':count==2}})
+        # Completion-pending and measured no-read share ONE total budget.
+        calls,error=self.run_cases([unread(),messages('incomplete','inspection_pending'),messages()])
+        self.assertEqual(len(calls),2)
+        self.assertEqual(error.args,('structured_review_incomplete',))
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger=Path(tmp)/'ledger'
+            ledger.write_text(json.dumps({'fragment_id':'invalid-input','status':'failed','error':'validation_error'})+'\n')
+            calls,error=self.run_cases([unread(),messages()],str(ledger))
+            self.assertEqual(len(calls),1)
+            self.assertEqual(error.args,('structured_grounding_incomplete',))
+
+    def test_no_read_recovery_never_covers_malformed_final_or_failed_evidence(self):
+        for kind in ('identity','read','navigation','discovery','malformed_report','final_input','completion','manifest'):
+            data=messages(report=REPORT.replace('FAIL','PASS'))
+            if kind=='identity':data[0]['info']['sessionID']='other'
+            elif kind=='read':data[1]['parts'][0]['state'].update(status='error',error='permission denied')
+            elif kind=='navigation':data[1]['parts'][0]['state'].update(status='error',input={'filePath':'missing-unknown.txt'},output='',error='unknown runtime error')
+            elif kind=='discovery':data[1]['parts'][0].update(tool='grounding_fragment');data[1]['parts'][0]['state']['status']='error'
+            elif kind=='malformed_report':data[-1]['info']['structured']['report']='not a report'
+            elif kind=='final_input':data[-1]['parts'][0]['state']['input']={}
+            elif kind=='completion':data[-1]['info']['structured']['incompleteReason']='inspection_pending'
+            else:data[-1]['info']['structured']['criticalFindings']=[{}]
+            if kind not in ('read','navigation','discovery'):data.pop(1)
+            calls,error=self.run_cases([data,messages(report=REPORT.replace('FAIL','PASS'))])
+            self.assertEqual(len(calls),1)
+            self.assertIsInstance(error,DRIVER['EvidenceFailure'])
+
     def test_complete_fail_zero_is_a_final_failure_without_recovery(self):
         calls, result = self.run_cases([messages(), messages(report=REPORT.replace('FAIL', 'PASS'))])
         self.assertEqual(len(calls), 1)
@@ -79,6 +125,20 @@ class CompletionTests(unittest.TestCase):
         published = main.cli(wire)
         self.assertEqual(published['error_codes'], ['structured_review_incomplete'])
         self.assertIs(published['retryable'], False)
+
+    def test_incomplete_diagnostics_distinguish_exhaustion_from_declared_blockers(self):
+        for reason in ('access_denied', 'budget_exhausted', 'grounding_unavailable'):
+            for pending in (False, True):
+                stages=([messages('incomplete','inspection_pending')] if pending else []) + [messages('incomplete',reason)]
+                calls,error=self.run_cases(stages)
+                self.assertEqual(error.args,('structured_review_incomplete',))
+                self.assertEqual(error.diagnostics, {'completionFailure':{
+                    'reason':reason,'attempts_used':len(calls),'recovery_used':pending}})
+        for budget,count in [('0',1),('2',2)]:
+            with patch.dict(os.environ,MAX_RETRIES=budget):
+                calls,error=self.run_cases([messages('incomplete','inspection_pending')])
+            self.assertEqual(error.diagnostics,{'completionFailure':{
+                'reason':'inspection_pending','attempts_used':count,'recovery_used':count==2}})
 
     def test_zero_retry_configuration_stops_first_incomplete_and_large_limits_still_cap_at_two(self):
         for limit, count in [('0', 1), ('1', 2), ('99', 2)]:
